@@ -1,0 +1,15 @@
+{
+  "type": "card",
+  "title": "Where the money went",
+  "description": "The shops you spent the most at this month.",
+  "show": "bars",
+  "sql": "SELECT payee, -SUM(amount) AS spent FROM entries WHERE kind = 'expense' AND month = :month AND is_savings = 0 GROUP BY payee HAVING spent > 0 ORDER BY spent DESC LIMIT 10",
+  "columns": {
+    "spent": "money"
+  },
+  "where": [
+    "dashboard",
+    "report"
+  ],
+  "size": "half"
+}

@@ -1,0 +1,10 @@
+Account Statement - (@jsmith) ,,,,
+Account Activity,,,,
+,ID,Datetime,Type,Status,Note,From,To,Amount (total),Amount (tip),Amount (tax),Amount (fee),Tax Rate,Tax Exempt,Funding Source,Destination,Beginning Balance,Ending Balance,Statement Period Venmo Fees,Terminal Location,Year to Date Venmo Fees,Disclaimer
+,,,,,,,,,,,,,,,,$40.00,,,,,
+,4012345678901234567,2026-11-03T19:22:11,Payment,Complete,pizza night,J Smith,Alex Rivera,- $25.00,,0,,0,,Ally Bank,,,,,Venmo,,
+,4012345678901234568,2026-11-08T12:01:00,Payment,Complete,concert tickets,Sam Lee,J Smith,+ $60.00,,0,,0,,,Venmo balance,,,,Venmo,,
+,4012345678901234569,2026-11-09T08:00:00,Standard Transfer,Issued,,,,- $50.00,,,,,,,Ally Bank,,,,Venmo,,
+,4012345678901234570,2026-11-12T20:15:00,Charge,Complete,dinner split,Alex Rivera,J Smith,- $18.50,,0,,0,,Venmo balance,,,,Venmo,,
+,4012345678901234571,2026-11-13T20:15:00,Payment,Pending,not yet,J Smith,Sam Lee,- $5.00,,0,,0,,Venmo balance,,,,Venmo,,
+,,,,,,,,,,,,,,,,,$31.50,$0.00,,$0.00,

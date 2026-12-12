@@ -1,0 +1,16 @@
+{
+  "type": "card",
+  "title": "This month vs. a year ago",
+  "description": "Spending by category so far this month next to the whole same month last year.",
+  "show": "table",
+  "sql": "SELECT category, SUM(CASE WHEN month = :month THEN counted ELSE 0 END) AS this_month, SUM(CASE WHEN month = :year_ago THEN counted ELSE 0 END) AS a_year_ago FROM budgets WHERE kind = 'expense' AND is_top = 1 AND month IN (:month, :year_ago) GROUP BY category HAVING this_month <> 0 OR a_year_ago <> 0 ORDER BY this_month DESC",
+  "columns": {
+    "this_month": "money",
+    "a_year_ago": "money"
+  },
+  "where": [
+    "dashboard",
+    "report"
+  ],
+  "size": "half"
+}

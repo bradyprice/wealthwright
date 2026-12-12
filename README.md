@@ -1,0 +1,281 @@
+# Wealthwright
+
+Your money, on your own computer: net worth, spending, budgets, trends, and a monthly report you can email. No account, no subscription, no bank passwords. Your data is one file that stays with you.
+
+![The dashboard, with a made-up family's money](docs/images/dashboard.png)
+
+## Install it
+
+**Windows 10 or 11:** run `Wealthwright-Setup-X.Y.Z.exe` from this project's Releases page. It includes everything it needs and never asks for an administrator. Windows may say "Windows protected your PC", because the installer isn't signed yet: click **More info → Run anyway**. Then open **Wealthwright** from the Start menu. It opens in your browser; click **Quit** in its bottom left corner when you're done.
+
+To update, run the newer installer. Your data is in `%LOCALAPPDATA%\Wealthwright`, and updating or uninstalling never touches it.
+
+**Want a look first?** Open **Wealthwright demo** from the Start menu.
+
+**From the source code:** with Python 3.10 or newer, double-click **Start Wealthwright.cmd** or run `python app.py`. There's nothing else to install. Data then lives in the `data` folder next to the app. It's made for Windows. It may run on a Mac or Linux, but that's untested, and emailing the report and SimpleFIN need Windows.
+
+### Where your data lives
+
+To keep the data file somewhere else, such as a personal cloud folder:
+
+```powershell
+python app.py --db "D:\Personal\Wealthwright\finance.db"
+```
+
+Run Wealthwright on one computer at a time when the file is synced.
+
+### Backups
+
+Wealthwright copies your data every day while it's open, keeps the last 30 days, and makes an extra copy before a new version first opens your data. Those copies are on the same computer, so also pick a second folder under **Rules & categories → Your data**: a personal cloud folder, or another drive. It offers your personal OneDrive, Google Drive or Dropbox if it finds one. The second folder also gets a `finance-latest.db`, refreshed every half hour while you're making changes and when you quit.
+
+**To go back to a backup:** quit Wealthwright, copy the backup you want into the data folder, and rename it to `finance.db`, replacing the one there. On a new computer, install Wealthwright, open it once, quit, and do the same with `finance-latest.db`.
+
+### What leaves your computer
+
+Your data stays put unless you turn something on. There are no analytics, and no servers of ours. These are the only things that use the internet:
+
+| What | When | What it sends |
+|---|---|---|
+| Chart.js, the code that draws the charts | When the page opens | Nothing about your money. It comes from cdnjs, and your browser refuses it unless it's the exact file expected. |
+| The emailed report | If you connect Gmail | The report, from your Gmail to the people you choose |
+| SimpleFIN | If you pay for it and connect it | Your access key, to fetch your transactions |
+| An AI app | If you copy something into one or turn on the connector | What you copy, or what the access level you choose allows |
+
+## First-time setup (about 20 minutes)
+
+The first time you open Wealthwright, a guide walks you through it: your accounts, your transactions, sorting your usual shops, budgets from what you really spend, the emailed report, and what the dashboard shows. Skip any step and come back later; the dashboard shows what's left until you finish or hide it. Open it again any time from **Rules & categories → Open the setup guide**.
+
+Tip: on an account's **History** you can paste past month-end balances (`2025-10-31, 12500.00`, one per line), so the net worth chart starts with some history.
+
+## Show it to someone
+
+Open **Wealthwright demo** from the Start menu (or **Start demo.cmd**, or `python app.py --demo`). It opens the same app with two years of a made-up family's money, on its own address, and says "Demo: made-up data" in the corner. It's rebuilt every time it starts, so try anything. It can't reach your data, your Downloads folder, your Gmail or your banks.
+
+## Monthly routine (about 10 minutes)
+
+1. Open Wealthwright, go to **Import**, and expand **This month's downloads**. It lists every account, marks the ones that are due, and links to each site.
+2. On each site, download the month's activity: QFX/OFX (Quicken) where offered, the statement CSV for Venmo, and the **Positions** CSV for Fidelity. You don't need to do anything with the files.
+3. Switch back to Wealthwright. Files in your Downloads folder import themselves (see below).
+4. **Update balances** for accounts without files, such as a 401(k) or a 529.
+5. Categorize anything left over, then check Budget.
+6. **Budget → Email report…** to send the month's report (see below).
+
+## Automatic import
+
+Once you turn it on (in the setup guide, or on Import), Wealthwright watches your Downloads folder whenever it's open. It looks when the app starts and again every time you switch back to its tab, so the usual flow is: download in another tab, come back, done. A pop-up says what came in.
+
+- A file imports by itself only when Wealthwright is **sure** which account it belongs to: an account number in the file (QFX/OFX, the Amex CSV, the Fidelity Positions file), the last 4 digits in a Chase file name, the @username at the top of a Venmo statement, or your only account at that bank (Venmo, or Ally when you only have one Ally account). It also has to have nothing that looks like a possible duplicate: the same amount within 3 days as a transaction you typed in by hand or imported from a different kind of file (a CSV after a QFX, say). Lookalikes from the same kind of file are just separate purchases, so two $5.99 charges a day apart don't stop it.
+- Anything else waits under **Automatic import** on the Import page with a **Review** button. That's usually the first file from each account, and CSVs with no account number in them, like Ally's. Once you've imported an account's first file, Wealthwright remembers its number, so later files from it import themselves.
+- Where a bank offers **QFX**, choose it over CSV: it carries the account number, so it can import on its own.
+- Only bank files Wealthwright recognizes are picked up. Anything else in the folder is ignored. Files are never moved, changed or deleted, and each one is handled once. Only files from the last 60 days are considered.
+- Change the folder or switch this off in the same panel. Every automatic import shows under **Recent imports** with an **Undo**.
+- **"Set link"** in the checklist saves the exact page where each bank lets you download activity, so next month it's one click away.
+
+### Automatic bank sync (optional, paid)
+
+If you'd rather not download files, [SimpleFIN Bridge](https://beta-bridge.simplefin.org) is a separate service (about $15 a year, paid to them) that fetches balances and transactions from most US banks. It can read them but can't move money, and Wealthwright never sees a bank password. On **Import → Automatic bank sync**, paste the setup token from their site, match each account, and click **Save and sync**. After that Wealthwright syncs when you open it, at most every 8 hours, and before an automatic report goes out. Anything that might already be in from a file waits for your look. The first sync goes back about 3 months; for older history, import files. The access key is kept in Windows Credential Manager, not in Wealthwright's data file.
+
+### Teach it a bank it doesn't know
+
+Any CSV works through the column mapper. For another bank's PDF statement, or an odd CSV, click **Teach it this bank** on the file. Wealthwright makes a copy with every digit turned into a 9 and names, shops and other words into X's, all on your computer. Look it over, copy it into Claude, ChatGPT or any other AI, and paste the answer back. Wealthwright tries it on the real file, checks the transactions against the statement's own balances, and shows you what it found before you keep it. If a bank changes its files later, do the same again. If something's wrong, **copy what to tell your AI** has no real numbers or names in it either.
+
+## Customize
+
+![Choosing what the dashboard and report show](docs/images/customize.png)
+
+**Customize** picks what the dashboard and the emailed report show, and in what order. Wealthwright comes with extra cards to switch on, such as your most-used shops, regular charges, what's over budget, savings rate and debts over time.
+
+**Make your own with AI:** say what you'd like to see, copy the instructions into any AI, and paste its answer back. You see the card with your numbers before adding it. The instructions hold your category names and nothing else about you. Cards are small text files that can only read numbers to show them: they can't run programs, change your data or reach the internet. Share yours with **Copy to share**. They're kept in an `addons` folder next to your data file, so updating Wealthwright never touches them.
+
+**Connect your AI app:** an AI app on your computer, such as Claude, can suggest budgets, categories, buckets, rules and cards directly. It's off until you turn it on, you choose how much it sees (names only, totals, or everything), and nothing changes until you approve it at the top of the Customize page. Whatever it sees goes to the company that runs your AI, under your own account with them.
+
+## Categories and budgets
+
+Categories have two levels: a top-level category (Food) and its sub-categories (Groceries, Dining Out). You can put a transaction in either.
+
+- Add, rename, move or delete categories on **Rules & categories**. "+ Sub-category" adds one under a parent. The dropdown in the second column moves a sub-category to another parent or makes it top-level.
+- Deleting a category asks where its transactions should go, so the same screen also merges two categories.
+- **Budget** a whole group (Food: $800) or its sub-categories (Groceries $600, Dining Out $200). A top-level budget covers everything under it. Leave it blank and the sub-category budgets add up. Top-level rows always show the combined spending.
+- Each top-level category has a type. **Spending** and **Income** count in budgets and reports. **Transfer** and **Reimbursable** never do. Sub-categories take their parent's type.
+
+## Checklist
+
+**Checklist** holds your own finance routine: weekly items that start fresh every Monday, and end-of-month items (for last month until the 25th, then this month). Tick items off as you go. **Edit list** lets you add, reword, reorder or delete items, set how often each one comes up, and add links (one per line, `Label | https://…`, or `#/import` for a page in Wealthwright). Some items show a live note from your data: accounts that haven't been imported in over a week, balances not updated in a month, how many transactions are uncategorized, what to move out of each savings bucket, and how much is left to invest. The list and its links are kept in your Wealthwright data file, not in the code.
+
+## To invest
+
+**Trends** opens with **To invest**: each month's income minus spending, where spending includes what went into the savings buckets but not what was spent from them, transfers or hidden transactions. It shows last month, this month so far, the average, the total, and a bar for each month (click one to open that month's budget). The end-of-month checklist item shows the same number.
+
+## Budget types
+
+The sliders button next to each budget on **Budget** picks how that budget works: **the same every month** (the default), **seasonal**, or a **savings bucket**.
+
+### Savings buckets
+
+For money you set aside every month and spend in bigger chunks: kids, home projects, travel, emergencies. Make the category a savings bucket, enter how much goes in each month, and enter its balance today (match the bucket at your bank, if it has them).
+
+- The monthly amount is what counts toward your budget, whatever you actually spend from the bucket that month. Spending from a bucket never shows as over budget.
+- Wealthwright keeps a running balance: it adds the monthly amount each month and subtracts what you spend in the category. Wealthwright can't see buckets at your bank (only the account total), so "Put in" is the amount you planned, not a deposit Wealthwright saw. Correct the balance whenever it drifts; it carries on from the new number.
+- **To move to checking** is what you've spent from a bucket since you last moved money from savings to checking to cover those purchases. Make the transfer at your bank, then click **Moved** and the next amount starts from that day. The balance doesn't change when you click Moved, because the purchases already came off it. Until you move the money, the bank shows the balance plus the amount to move. When you set a bucket up, put the date you last moved money out in **Last moved money out of it** so older purchases are counted too.
+- A new monthly amount applies from the current month on; earlier months keep the amount they had. Change it whenever you shift money between buckets.
+- The Budget page shows each bucket's start, money in, spending and balance for the month, and so does the emailed report.
+- Moving money into savings is a Transfer, not spending; categorize the purchases themselves in the bucket's category.
+
+### Seasonal budgets
+
+Some bills follow the seasons: power in summer, gas heat in winter. Choose **Seasonal** in the budget type window. Each month's budget then becomes what that category cost in the same month last year (averaged over up to 3 years), rounded up to the next $10. The window shows the next 12 months; type an amount for any month to set it yourself (it's used for that month every year), or leave it blank to follow your history. On the Budget page, typing in a seasonal row's budget sets that month of the year. Months with no history yet use the category's regular budget. Only years where Wealthwright has data from the account that pays the bill count, so a year before you started importing doesn't pull the average down. Seasonal budgets flow into totals, the dashboard and the emailed report; *Update budgets from averages* leaves them alone.
+
+## Comparing months
+
+**Budget → Compare months** puts the month you're on next to other months. Pick them with **Compare with**: the month before, the previous 3, 6 or 12 months, the same month last year, or **Pick months…** for any mix of up to 24. You get each month's spending, income and savings, every category and sub-category, the average of the months you picked, and how your month differs from that average in dollars and percent (green is better, red is worse). **Show** narrows it to one category or sub-category, and the chart above shows that line month by month against its budget. Click any amount to see its transactions.
+
+## Finding transactions by date
+
+On **Transactions**, the dates menu has This month, Last month, Pick a month (then use ‹ ›), Last 30 days, Last 90 days, Year to date, Last year, All dates, and **Custom dates** for any range you type in. The totals line above the list always covers exactly what's showing.
+
+## Rules
+
+A rule says: "when the bank's description contains this text, use this category." Rules run on every import.
+
+- **Quickest way:** categorize a transaction, then click **Always do this** in the pop-up. The ⋯ menu on any transaction also has **Make a rule…**.
+- One rule can list several spellings, separated by commas: `walmart, wm supercenter`. Case, spaces and punctuation are ignored, so `walmart` also catches `WAL-MART #1234`. (Terms shorter than five letters must match exactly, so `at&t` won't catch "MATTRESS". Put a term in double quotes to make it match only as typed: `"walmart #3208"` catches "WALMART #3208" but not "WAL-MART #3208".) Terms shorter than three characters are ignored, so pasting `RIVERTON, OH, US` doesn't turn `OH` and `US` into terms that match everything; the preview tells you what it ignored. To match text that contains a comma, put it in double quotes: `"riverton, oh"`.
+- As you type, the rule shows how many past transactions it matches and what they're categorized as now.
+- **Apply to** controls past transactions: only uncategorized ones (the default), or all matches, which replaces whatever category they had (for example, Chase calling Walmart "Shopping").
+- A rule can also rename the payee or **hide** matching transactions.
+- **Leave uncategorized (I'll sort each one)** in the category menu makes a rule that keeps matches uncategorized, ignoring the bank's category. Use it for stores like Amazon where every order is different, then sort them from the *Uncategorized* filter on Transactions.
+- When you save a rule with **Apply to** set to past uncategorized transactions, Wealthwright tells you how many other matches it left alone because they already had a category.
+- **Only when the amount is** limits a rule to an exact amount or a range (money in or out). Two Zelle payments to different people for different things? Make a `zelle` rule for exactly $15.99 → Subscriptions and another for $40 to $60 → Phone & Internet. Zelle payments of other amounts follow your plain `zelle` rule, if you have one.
+- When two rules match, the one with the longer matching text wins, so `costco gas` beats `costco`. If that's a tie, the rule with an amount wins.
+
+## Filtering transactions
+
+The **accounts** and **categories** filters on Transactions take several at once: open one and tick what you want. Switch it to **All except these** to see everything but what you ticked (say, all accounts but the 401(k), or all categories but Transfers and Income). Ticking a category with sub-categories includes them. **Reset filters** (next to the search box, or in the empty list) goes back to this month with every account and category. The totals above the list follow the filters, and the filters stay put while you visit other pages.
+
+## Trends and savings buckets
+
+On **Trends**, a savings bucket counts what you set aside in it each month: **Spending before buckets**, plus **Set aside in buckets**, makes **Total spending**, which everything below it uses, not what you spent from it, so the bottom line matches **To invest**. What you pulled from each bucket every month is in its own table, **Pulled from savings buckets**, below; it isn't added to the totals.
+
+## Savings categories
+
+Tick **Savings** next to a category on **Rules & categories** for money you put away rather than spend (a Roth IRA, a 529, an emergency fund). Ticking a top-level category covers its sub-categories. **Trends** then shows them as their own **Savings** line under Total spending, and the last line becomes income − spending − savings. **Budget** gets an **Include savings** switch (it remembers your setting): off leaves savings out of the budget's spending, budgets and totals. Left to invest is always income − spending − savings. The emailed report shows spending without savings, with a separate **Into savings** amount and what was **left over**.
+
+## Returns
+
+Wealthwright pairs each purchase with a later credit of the same amount in the same account, within 120 days. While any are waiting, **Transactions** in the sidebar shows how many, and the dashboard says so too. Open them with **Review** on the dashboard or **Returns** on Transactions.
+
+- **Likely**: same merchant. **Possible**: the names barely match; check these.
+- **Hide both** records the pair as a return and hides both, so neither counts. **Not a return** stops suggesting the pair. **Show** opens both in Transactions.
+- **Recorded returns** and **Not returns** list what you've decided, with the date and time you decided it, newest first, and **Undo** to put a pair back to review (undoing a return unhides both). Returns you hid before Wealthwright kept this history show as "Earlier", with no time.
+- Filter by payee or amount, account, or when you reviewed it (today, last 7 or 30 days, this year, or earlier). Click a column heading (Reviewed, Bought, Amount, Credited, Account) to sort by it; click again to reverse. **Reset filters** clears it all.
+- Hidden transactions, transfers, income, reimbursable categories and Venmo accounts are never suggested, and neither are smaller credits (partial returns).
+
+## Notes on transactions
+
+Click the speech-bubble icon on any transaction to add a note: what it was for, who it was with, a return deadline. The note shows under the payee (click it to edit), the icon turns green, and the search box on **Transactions** finds it. Notes are kept with the transaction and included in the CSV export. Venmo imports fill them in from each payment's note.
+
+## Hiding transactions
+
+Click the eye icon on a transaction, tick "Hide from spending, budgets and reports" in its details, or select several and click **Hide**. A hidden transaction stays in the list, dimmed and tagged "hidden". It isn't counted anywhere: spending, income, budgets, trends, the dashboard or the report. Use the "Show hidden" filter to see only hidden ones, or to leave them out of the list.
+
+To hide just part of a transaction, split it (✂) and click the eye on that line. The hidden line still balances the split, but only the other lines count; the list shows "Split · 2 categories (1 hidden)".
+
+## Transfers between accounts
+
+A credit card payment shows up twice: money out of checking and a payment into the card. Neither is spending. Put both in the **Transfer** category (or your own Transfer-type category, such as "Credit card payment"):
+
+- Starter rules already catch the usual card-payment descriptions from Chase and Amex.
+- When you mark one side as a transfer, Wealthwright looks for the other side (the same amount going the other way, in another account, within 5 days) and offers to mark it too.
+- On import, a transaction that mirrors a transfer already in another account is marked as a transfer automatically ("paired transfer").
+
+## Monthly report email
+
+**Budget → Email report…** (or **Rules & categories → Monthly report**) shows a preview, headed with your household's name: spending vs. budget, what went over, each category and its sub-categories, income, savings, and the biggest purchases. Add a note if you like, enter who it goes to (saved for next month), and click **Send now**.
+
+### Connect Gmail (once)
+
+Wealthwright sends through your Gmail using **Google sign-in** with your own private Google Cloud app. It only gets permission to *send* mail, not to read your inbox. The setup is free and takes about 15 minutes, once:
+
+1. [Create a Google Cloud project](https://console.cloud.google.com/projectcreate) named "Wealthwright", signed in with your Gmail. No card needed.
+2. With that project selected, open the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com) and click **Enable**.
+3. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) → **Get started**. App name: Wealthwright. Support and contact email: your Gmail. Audience: **External**.
+4. On [Audience](https://console.cloud.google.com/auth/audience), click **Publish app**. While an app is in "Testing", Google signs it out every 7 days, which would stop the automatic email. Publishing doesn't make anything public: nobody can use it without your Client ID and secret.
+5. On [Clients](https://console.cloud.google.com/auth/clients/create), create a client of type **Desktop app** named Wealthwright. Copy the Client ID and Client secret (or download the JSON).
+6. In Wealthwright, **Rules & categories → Monthly report**, paste them in and click **Sign in with Google**. Google will warn that it "hasn't verified this app". That's expected for your own private app: click **Advanced → Go to Wealthwright**, tick **Send email on your behalf**, and continue. You land back in Wealthwright, connected.
+
+The sign-in is kept in Windows Credential Manager (as "Wealthwright Google sign-in"), not in Wealthwright's data file or its backups. **Disconnect** removes it and cancels it at Google. You can also remove Wealthwright at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+
+If your Google account offers [app passwords](https://myaccount.google.com/apppasswords), "Or use a Gmail app password instead" on the same page is a quicker alternative.
+
+### Send it automatically
+
+Tick **Email last month's report automatically** and pick a day (the 5th by default). From that day on, Windows checks once a day at 6pm, or when your PC is next on, and sends last month's report as soon as every account you import files for has a file from after the month ended. That way nobody gets a half-finished month. Wealthwright doesn't need to be open, but this PC does need to be on at some point.
+
+**So-far reports:** under the automatic report, list days of the month (for example `15, 25`) to also email how the current month is going: spent so far against the budget, and how many days are left. Each one waits until every account you import files for has one from the last week; if it's still waiting when the next day comes, that one is skipped.
+
+While it's waiting, the dashboard says which accounts it's waiting on. Each month goes out once; sending it yourself with **Send now** counts too. The check runs as a Windows scheduled task called "Wealthwright monthly report"; unticking the box removes it.
+
+Without Gmail connected, **Download email draft** still saves a `.eml` file with the report inside. Open it and it appears in your mail app ready to send.
+
+## Venmo, splits and changed dates
+
+**Venmo.** Import the Venmo statement CSV. Venmo statements cover one month each, so for history, download each month and drop them in together. Each statement starts with its @username, which Wealthwright saves in the account's "Account number" the first time, so your statements and your partner's go to the right Venmo accounts. Each payment comes in with the other person's name and your note, and the statement's ending balance updates the Venmo account. The matching "VENMO" line on your bank or card is a Transfer by a starter rule, so nothing counts twice.
+
+**Splitting.** Click ✂ on a transaction to split it across categories. The first line rebalances as you type the others. If you paid for friends, put their share in **Reimbursable**. When they pay you back, categorize that payment as Reimbursable too and it nets to zero. The dashboard shows what you're still owed.
+
+**Changing dates.** Edit the date on any transaction. Budgets and reports use your date, so rent paid on the 30th can count toward next month. The bank's original date is kept (shown as "bank date") and is what duplicate detection uses.
+
+## Where to download files
+
+| Site | What to download |
+|---|---|
+| Chase | **CSV.** Open the card from Accounts (Statements only has PDFs) → download icon above the transactions → pick dates → CSV. Brings Chase's categories. Each card and bank account is a separate file. The CSV only goes back 2 years: for older card history, download the statement PDFs from Statements (7 years back) and import those. They carry the balance on each closing date but no categories. |
+| American Express | **CSV**, with "include all additional transaction details" ticked. Statements & Activity → Download. Brings Amex's categories. |
+| Ally | **Quicken (QFX).** Account → Download transactions. Ally's CSV doesn't say which account it's from, so with checking and savings only QFX imports by itself. QFX only goes back so far: for older history, download the monthly statement PDFs from Statements & Documents and import those. One statement covers all your Ally accounts and sets each one's balance on the statement date; anything already in from a QFX is recognized and skipped. |
+| Discover | **Statement PDFs.** Statements → download each month's PDF. They bring Discover's categories and set the card's balance on each closing date. Put the last 4 digits of your current card in the account's "Account number": Discover puts them in the file name, so statements import on their own. |
+| Any other bank or credit union | The Export/Download option on the account history page. QFX/OFX is best; any CSV works through the column mapper, and you can teach Wealthwright a PDF statement (above). |
+| Venmo | venmo.com → Statements → pick the month → Download CSV. |
+| Fidelity | Positions page → Download (balances). Activity & Orders → Download (transactions, for a cash management account). |
+| Retirement, 529, loans | Update balances by hand on the Accounts page. |
+
+**Import → This month's downloads** shows the file type that last worked for each account ("Download: Quicken (QFX)").
+
+Menu names change from time to time. If a CSV isn't recognized, Wealthwright shows a column mapper and remembers your answer for that layout.
+
+## How the numbers work
+
+- **Net worth** = the latest balance of every open account, with debts subtracted. Balances come from imports or what you type in. Closing an account records a $0 balance so it stops counting.
+- **Spending and income** only count accounts with "Count this account's transactions in spending and budgets" ticked (checking, savings, cards, Venmo and cash by default; investment accounts are balance-only).
+- **Uncategorized** transactions are left out of spending and income until you categorize them. The dashboard and budget page show how many are waiting.
+- Where a category comes from, in order: the bank marking a payment or transfer, your rules, a paired transfer, then the bank's own category (Chase and Amex send one).
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `app.py` | Local web server (Python standard library only) |
+| `store.py` | Database, categories, rules, import, reports |
+| `importers.py` | OFX/QFX and bank CSV parsers |
+| `report.py` | Monthly report (email-safe HTML and the .eml draft) |
+| `inbox.py` | Automatic import from the watched folder |
+| `mailer.py` | Sending the report through Gmail, and the monthly automatic send |
+| `demo.py` | The made-up household |
+| `addons.py`, `cards/` | Dashboard and report cards, and the sandbox they run in |
+| `layouts.py`, `masking.py` | Reading a bank from a taught layout, and hiding what's private in a file |
+| `assistant.py`, `mcp_server.py` | Suggestions from an AI, and the connector for AI apps |
+| `simplefin.py` | Optional bank sync |
+| `docs/AI_GUIDE.md` | What an AI is told when you ask it for a card or a bank layout |
+| `static/` | The web page |
+| `backups.py` | Daily copies, copies before updates, and the second folder |
+| `about.py` | Name, version, and where the data goes |
+| `packaging/` | The Windows installer |
+| `data/finance.db` | Your data, when run from source (created on first run; ignored by git) |
+
+Export everything any time from **Rules & categories → Export all transactions (CSV)**. You can also open `finance.db` in any SQLite tool. The `lines` view has one row per amount that counts in reports, with split transactions broken out and hidden ones left out.
+
+## License
+
+[Functional Source License 1.1, MIT Future License](LICENSE.md). In short: use it, change it and share it for anything except a product or service that competes with it. Each version becomes plain MIT two years after its release.
+
+The license covers the code, not the name. If you share a changed version, call it something other than Wealthwright.
+
+Wealthwright helps you see your own numbers. It isn't financial, tax or investment advice.

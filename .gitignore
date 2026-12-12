@@ -1,0 +1,7 @@
+# Your financial data and its backups never belong in version control.
+data/
+*.db
+*.db-journal
+__pycache__/
+# Built by packaging/build.py.
+dist/

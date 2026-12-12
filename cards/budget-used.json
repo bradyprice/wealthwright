@@ -1,0 +1,16 @@
+{
+  "type": "card",
+  "title": "Budget used",
+  "description": "How much of this month's whole budget is spoken for, savings buckets included.",
+  "show": "progress",
+  "sql": "SELECT m.spending AS spent, (SELECT SUM(CASE WHEN t.budget IS NOT NULL THEN t.budget ELSE (SELECT COALESCE(SUM(s.budget), 0) FROM budgets s WHERE s.month = t.month AND s.parent = t.category AND s.is_top = 0) END) FROM budgets t WHERE t.month = :month AND t.kind = 'expense' AND t.is_top = 1) AS budget FROM months m WHERE m.month = :month",
+  "columns": {
+    "spent": "money",
+    "budget": "money"
+  },
+  "where": [
+    "dashboard",
+    "report"
+  ],
+  "size": "half"
+}

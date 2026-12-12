@@ -1,0 +1,16 @@
+{
+  "type": "card",
+  "title": "Regular charges",
+  "description": "Shops that charged about the same amount in each of the last 3 full months: usually subscriptions and bills.",
+  "show": "table",
+  "sql": "WITH recent AS (SELECT payee, month, -SUM(amount) AS total, COUNT(*) AS n FROM entries WHERE kind = 'expense' AND amount < 0 AND month < :month AND month >= strftime('%Y-%m', :month || '-01', '-3 months') GROUP BY payee, month) SELECT payee, ROUND(AVG(total)) AS a_month FROM recent GROUP BY payee HAVING COUNT(*) = 3 AND MAX(n) = 1 AND MAX(total) <= 1.15 * MIN(total) ORDER BY a_month DESC LIMIT 15",
+  "columns": {
+    "a_month": "cents"
+  },
+  "empty": "Nothing regular found yet. This needs 3 full months of transactions.",
+  "where": [
+    "dashboard",
+    "report"
+  ],
+  "size": "half"
+}

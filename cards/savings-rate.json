@@ -1,0 +1,16 @@
+{
+  "type": "card",
+  "title": "Savings rate, last 3 months",
+  "description": "The share of income that wasn't spent. Savings categories and bucket set-asides count as saved.",
+  "show": "number",
+  "sql": "SELECT ROUND(100.0 * (SUM(m.left_over) + SUM(COALESCE(p.put_away, 0))) / NULLIF(SUM(m.income), 0)) AS rate FROM months m LEFT JOIN (SELECT month, SUM(counted) AS put_away FROM budgets b WHERE (is_savings = 1 OR is_bucket = 1) AND kind = 'expense' AND (is_top = 0 OR NOT EXISTS (SELECT 1 FROM budgets k WHERE k.month = b.month AND k.parent = b.category AND k.is_top = 0)) GROUP BY month) p ON p.month = m.month WHERE m.month < :month AND m.month IN (SELECT month FROM months WHERE month < :month ORDER BY month DESC LIMIT 3)",
+  "columns": {
+    "rate": "percent"
+  },
+  "note": "of income kept, over the last 3 full months",
+  "where": [
+    "dashboard",
+    "report"
+  ],
+  "size": "half"
+}

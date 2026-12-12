@@ -1,0 +1,15 @@
+{
+  "type": "card",
+  "title": "Where your money is",
+  "description": "Balances by kind of account, debts left out.",
+  "show": "bars",
+  "sql": "SELECT CASE type WHEN 'checking' THEN 'Checking' WHEN 'savings' THEN 'Savings' WHEN 'cash' THEN 'Cash' WHEN 'venmo' THEN 'Venmo / PayPal' WHEN 'brokerage' THEN 'Brokerage' WHEN 'retirement' THEN 'Retirement' WHEN 'education' THEN 'Education' WHEN 'hsa' THEN 'HSA' WHEN 'property' THEN 'Property' ELSE 'Other' END AS kind, SUM(balance) AS total FROM accounts WHERE is_debt = 0 AND balance > 0 GROUP BY 1 ORDER BY total DESC",
+  "columns": {
+    "total": "money"
+  },
+  "where": [
+    "dashboard",
+    "report"
+  ],
+  "size": "half"
+}

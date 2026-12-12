@@ -1,0 +1,16 @@
+{
+  "type": "card",
+  "title": "Left over each month",
+  "description": "Income minus spending, with bucket set-asides counted as spending.",
+  "show": "columns",
+  "sql": "SELECT month, left_over FROM months WHERE income <> 0 OR spending <> 0 ORDER BY month",
+  "columns": {
+    "month": "month",
+    "left_over": "money"
+  },
+  "where": [
+    "dashboard",
+    "report"
+  ],
+  "size": "half"
+}

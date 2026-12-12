@@ -1,0 +1,18 @@
+{
+  "type": "card",
+  "title": "Over budget this month",
+  "description": "Categories that have gone past their budget, worst first.",
+  "show": "table",
+  "sql": "SELECT category, counted AS spent, budget, counted - budget AS over FROM budgets WHERE month = :month AND kind = 'expense' AND budget > 0 AND counted - budget >= 100 AND is_bucket = 0 ORDER BY over DESC",
+  "columns": {
+    "spent": "money",
+    "budget": "money",
+    "over": "money"
+  },
+  "empty": "Nothing is over budget.",
+  "where": [
+    "dashboard",
+    "report"
+  ],
+  "size": "half"
+}

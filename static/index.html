@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wealthwright</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%231f6f5c'/><path d='M7 10.5L11.5 22 16 12.5 20.5 22 25 10.5' stroke='white' stroke-width='2.8' fill='none' stroke-linejoin='round' stroke-linecap='round'/></svg>">
+<link rel="stylesheet" href="style.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" integrity="sha512-CQBWl4fJHWbryGE+Pc7UAxWMUMNMWzWxF4SQo9CgkJIN1kx6djDQZjh3Y8SZ1d+6I+1zze6Z7kHXO7q3UyZAWw==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+</head>
+<body>
+<div class="shell">
+  <nav class="side">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><path d="M7 10.5L11.5 22 16 12.5 20.5 22 25 10.5" stroke="white" stroke-width="2.8" fill="none" stroke-linejoin="round" stroke-linecap="round"/></svg>
+      <span>Wealthwright</span>
+    </div>
+    <a href="#/dashboard" data-route="dashboard">Dashboard</a>
+    <a href="#/transactions" data-route="transactions">Transactions</a>
+    <a href="#/budget" data-route="budget">Budget</a>
+    <a href="#/trends" data-route="trends">Trends</a>
+    <a href="#/accounts" data-route="accounts">Accounts</a>
+    <a href="#/import" data-route="import">Import</a>
+    <a href="#/checklist" data-route="checklist">Checklist</a>
+    <a href="#/settings" data-route="settings">Rules &amp; categories</a>
+    <a href="#/customize" data-route="customize">Customize</a>
+    <div class="side-foot" id="side-foot"></div>
+  </nav>
+  <main id="view" tabindex="-1"></main>
+</div>
+<div id="toasts" aria-live="polite"></div>
+<dialog id="modal"></dialog>
+<script src="extras.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

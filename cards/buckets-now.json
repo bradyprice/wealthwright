@@ -1,0 +1,16 @@
+{
+  "type": "card",
+  "title": "Savings buckets",
+  "description": "What's in each savings bucket right now.",
+  "show": "bars",
+  "sql": "SELECT name, closing AS balance FROM buckets WHERE month = :month AND closing IS NOT NULL ORDER BY closing DESC",
+  "columns": {
+    "balance": "money"
+  },
+  "empty": "No savings buckets with a balance yet. Set one up on the Budget page.",
+  "where": [
+    "dashboard",
+    "report"
+  ],
+  "size": "half"
+}

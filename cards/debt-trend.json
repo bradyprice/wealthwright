@@ -1,0 +1,16 @@
+{
+  "type": "card",
+  "title": "Debts over time",
+  "description": "What you owe, month by month.",
+  "show": "line",
+  "sql": "SELECT substr(date, 1, 7) AS month, debts FROM networth ORDER BY date",
+  "columns": {
+    "month": "month",
+    "debts": "money"
+  },
+  "where": [
+    "dashboard",
+    "report"
+  ],
+  "size": "half"
+}
