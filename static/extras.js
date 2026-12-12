@@ -238,6 +238,35 @@ function connectorEl(ai) {
 
 /* ================================================================ teaching it a bank */
 
+/** How to teach it a bank, with a button that starts. Open on the setup guide, folded on Import. */
+function teachHelp(open) {
+  const input = h('input', { type: 'file', accept: '.csv,.txt,.pdf', class: 'hidden', onchange: () => { if (input.files[0]) teachFile(input.files[0]); input.value = ''; } });
+  const line = (label, text) => h('div', {}, h('div', { class: 'muted small' }, label), h('pre', { class: 'code', style: 'margin:2px 0 0' }, text));
+  return h('details', { class: 'card', style: 'margin:14px 0', open },
+    h('summary', { style: 'cursor:pointer; font-weight:600' }, 'Teach it another bank’s files'),
+    h('p', {}, 'Most banks work without this: QFX and OFX files always do, and for a CSV you just say which column is which. Do this when your bank ', h('b', {}, 'only gives you PDF statements'), ', or a file comes out wrong.'),
+    h('p', {}, 'You teach it once per bank, with help from any AI chat, such as Claude or ChatGPT. It takes about 5 minutes.'),
+    h('ol', { style: 'padding-left:20px; display:grid; gap:8px' },
+      h('li', {}, h('b', {}, 'Choose one of that bank’s files'), ' with the button below. If Wealthwright can already read it, it says so and you’re done.'),
+      h('li', {}, h('b', {}, 'Check the private copy.'), ' Wealthwright makes a copy on this computer that hides your numbers, names and shops. Your AI only sees that:',
+        h('div', { class: 'grid two', style: 'margin:6px 0 0; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr))' }, line('In your file', '03/14  MAPLE ST BAKERY 552   45.10'), line('What your AI sees', '99/99  XXXXX XX XXXXXX 999   99.99'))),
+      h('li', {}, h('b', {}, 'Copy it into a chat with your AI'), ', then paste its answer back here. The question is written for you.'),
+      h('li', {}, h('b', {}, 'Check what it found.'), ' Wealthwright tries the answer on your real file and lists the transactions. If something’s off, one button copies what to tell your AI.')),
+    h('p', { class: 'muted small' }, 'From then on, that bank’s files read by themselves.'),
+    btn('Choose a file to teach it', () => input.click()), input);
+}
+
+async function teachFile(file) {
+  const card = await addFile(file);
+  const p = card.preview;
+  const show = () => { const box = $('#cards'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  if (!card.error && (p.unknown || p.unsure)) return teachModal(card);
+  show();
+  if (card.error) return;  // the card says what's wrong
+  if (p.needs_mapping) return toast('This one doesn’t need teaching: say which column is which. If that doesn’t work, click “Teach it this bank” on it.', { timeout: 9000 });
+  toast('Wealthwright can already read this one. Check it and click its Import button.', { timeout: 9000 });
+}
+
 /** Mask a file, give it to an AI, paste the layout back, and check it on the real file here. */
 async function teachModal(card) {
   let masked;
@@ -269,7 +298,7 @@ async function teachModal(card) {
         } catch (e) { fail(e); }
       }, r.ok ? 'primary' : '');
       result.replaceChildren(
-        h('div', { class: 'alert' + (r.ok ? ' ok' : '') }, h('b', {}, r.found ? `Found ${r.found} transactions` : 'Nothing found'),
+        h('div', { class: 'alert' + (r.ok ? ' ok' : '') }, h('b', {}, r.found ? `Found ${r.found} transaction${r.found === 1 ? '' : 's'}` : 'Nothing found'),
           h('span', {}, r.checked ? 'They add up to the statement’s own balances.' : r.warnings.join(' ') || 'Compare a few with the file before using it.')),
         r.rows.length ? h('div', { class: 'table-wrap scroll', style: 'max-height:220px' }, h('table', { class: 'small' }, h('tbody', {}, r.rows.map((x) => h('tr', {},
           h('td', {}, shortDate(x.date)), h('td', {}, x.description), h('td', { class: 'num' }, amountEl(x.amount))))))) : '',
@@ -285,7 +314,8 @@ async function teachModal(card) {
     h('p', { style: 'margin-top:0' }, 'An AI can work out how this bank lays out its files. The file itself stays here: your AI only gets the version below, where every digit is a 9 and names, shops and other words are X’s.'),
     h('div', {}, h('b', {}, '1. Check what your AI will see'), text,
       h('label', { class: 'check', style: 'margin:6px 0' }, ok, 'I’ve looked through it and there’s nothing private left (you can edit it)'), h('div', {}, copy)),
-    h('div', {}, h('b', {}, '2. Paste what it gives you'), paste, h('div', { style: 'margin-top:6px' }, btn('Try it on the real file', tryIt)), result)),
+    h('div', {}, h('b', {}, '2. Ask your AI'), h('p', { style: 'margin:0' }, 'Open a new chat in ', ['Claude', 'https://claude.ai/new', 'ChatGPT', 'https://chatgpt.com'].reduce((out, x, i, all) => (i % 2 ? out : [...out, i ? ' or ' : '', h('a', { href: all[i + 1], target: '_blank', rel: 'noopener noreferrer' }, `${x} ↗`)]), []), ', or any AI you use. Paste, send, and wait for a block of code that starts with {.')),
+    h('div', {}, h('b', {}, '3. Paste its answer'), paste, h('div', { style: 'margin-top:6px' }, btn('Try it on the real file', tryIt)), result)),
   [btn('Close', () => close())]);
 }
 
@@ -357,10 +387,11 @@ async function autoSync() {
 /* ================================================================ first-time setup */
 
 const SETUP_STEPS = [['you', 'Welcome'], ['accounts', 'Accounts'], ['transactions', 'Transactions'], ['sort', 'Sort spending'],
-  ['budgets', 'Budgets'], ['report', 'Report'], ['look', 'Finish']];
+  ['rules', 'Rules'], ['budgets', 'Budgets'], ['report', 'Report'], ['look', 'Finish']];
 
 const setupDone = (s) => ({ you: !!s.voice, accounts: s.accounts > 0, transactions: s.transactions > 0,
-  sort: s.transactions > 0 && !s.uncategorized, budgets: s.budgets > 0, report: !!s.report_to, look: s.done });
+  sort: s.transactions > 0 && !s.uncategorized, rules: s.rules > 0, budgets: s.budgets > 0,
+  report: s.report_choice === 'auto' ? s.auto_send : !!s.report_choice, look: s.done });
 
 /** On the dashboard until setup is finished: how far along you are. */
 function gettingStartedEl(s) {
@@ -377,6 +408,11 @@ function gettingStartedEl(s) {
 }
 
 async function renderSetup(params) {
+  const gmail = params.get('gmail');
+  if (gmail) {  // back from Google sign-in
+    history.replaceState(null, '', '#/setup?step=report');
+    gmail === 'connected' ? toast('Gmail connected.') : toast(gmail, { error: true, timeout: 12000 });
+  }
   await refreshMeta();
   const s = await api('GET', '/api/setup');
   const done = setupDone(s);
@@ -475,7 +511,7 @@ const SETUP = {
           h('ul', { style: 'margin:6px 0 0; padding-left:20px' }, h('li', {}, 'Sign in to the bank and open the account. Look for ', h('b', {}, 'Download'), ' or ', h('b', {}, 'Export'), ' near the list of transactions.'),
             h('li', {}, 'Choose ', h('b', {}, 'QFX, OFX or Quicken'), ' if it’s offered, otherwise ', h('b', {}, 'CSV'), '.'),
             h('li', {}, 'Getting the same days twice is fine: duplicates are skipped.'))),
-        drop, input, h('div', { id: 'cards', style: 'margin-top:14px' }), importHelp(),
+        drop, input, h('div', { id: 'cards', style: 'margin-top:14px' }), importHelp(), teachHelp(true),
         inbox ? h('div', { class: 'card', style: 'margin:14px 0' }, h('label', { class: 'check' }, watch, 'From now on, pick up bank files from my Downloads folder by itself'),
           h('p', { class: 'muted small', style: 'margin:6px 0 0' }, 'It only opens files that look like bank downloads, and never changes or moves them.')) : null,
         h('div', { id: 'sf-box' })),
@@ -498,7 +534,7 @@ const SETUP = {
         h('span', { class: 'ellipsis', title: p.description || p.payee }, p.payee, h('div', { class: 'muted small' }, `${p.count} time${p.count === 1 ? '' : 's'}`)), amountEl(p.total), sel) };
     });
     return {
-      title: 'Sort your spending', intro: s.uncategorized ? `${s.uncategorized.toLocaleString()} transactions don’t have a category yet. Pick one for the shops you use most; it remembers, so new ones sort themselves.`
+      title: 'Sort your spending', intro: s.uncategorized ? `${s.uncategorized.toLocaleString()} transactions don’t have a category yet. Pick one for the shops you use most. Each pick becomes a rule, so new ones sort themselves.`
         : s.transactions ? 'Everything has a category. Nothing to do here.' : 'Once you’ve brought in transactions, this is where you tell it which shop is groceries and which is gas.',
       body: rows.length ? h('div', { class: 'card' }, rows.map((r) => r.el), h('p', { class: 'muted small', style: 'margin:10px 0 0' }, 'Leave the ones that could be anything (like Amazon or Venmo). You can sort those one at a time on the Transactions page, and change categories on Rules & categories.')) : null,
       next: rows.length ? { label: 'Save', run: async () => {
@@ -529,14 +565,108 @@ const SETUP = {
     };
   },
 
-  async report(s) {
-    const to = h('input', { type: 'email', multiple: true, value: s.report_to, placeholder: 'name@example.com' });
+  async rules(s) {
+    const rules = await api('GET', '/api/rules');
+    const cat = (name) => (state.categories.find((c) => c.name === name) || {}).id;
+    const add = (r) => ruleModal(r, () => render());
+    const idea = (title, text, r) => h('div', { class: 'card' }, h('b', {}, title),
+      h('p', { class: 'muted small', style: 'margin:4px 0 8px' }, text), btn('Start from this one', () => add(r), 'link'));
+    const does = (r) => [r.uncategorize ? 'leave for you to sort' : r.category_id ? catLabel(catById(r.category_id)) : null,
+      r.rename_to && `rename to “${r.rename_to}”`, r.hide && 'hide'].filter(Boolean).join(' · ');
     return {
-      title: 'Get a monthly report', intro: 'Optional. A short email with what was spent, against the budget: good for a partner who won’t open the app.',
-      body: h('div', {}, h('div', { class: 'card form', style: 'margin-bottom:14px' }, field('Send it to (one or more addresses, separated by commas)', to, 'full')),
-        s.transactions ? h('p', {}, btn('See what it looks like', () => reportModal())) : null,
-        h('p', { class: 'muted small' }, 'To have it go out by itself each month, connect your Gmail later under Rules & categories → Monthly report. Until then, the app makes an email draft you send yourself.')),
-      next: { run: async () => { if (to.value.trim() !== s.report_to) await api('PUT', '/api/settings', { report_to: to.value.trim() }); } }, skip: 'Skip',
+      title: 'Let rules do the sorting', intro: 'A rule says: when the bank’s description contains this, do that. Rules run on every file you bring in, so most new transactions are sorted before you see them.',
+      body: h('div', {},
+        h('div', { class: s.rules ? 'alert ok' : 'alert' }, h('b', {}, s.rules ? `${s.rules} rule${s.rules === 1 ? '' : 's'} of your own` : 'None of your own yet'),
+          h('span', {}, s.rules ? 'Every shop you sorted in the last step is one.' : 'Each shop you sort becomes one. You can also write them here.')),
+        h('div', { class: 'card', style: 'margin-bottom:14px' }, h('div', { class: 'toolbar', style: 'margin:0' }, btn('+ Add a rule', () => add({}), 'primary'),
+          h('span', { class: 'muted small' }, 'It shows what it would match before you save.')),
+          h('details', { style: 'margin-top:10px' }, h('summary', { class: 'small', style: 'cursor:pointer' }, `See all ${rules.length}, with the ones it came with for card payments, transfers and paychecks`),
+            h('div', { style: 'max-height:260px; overflow:auto; margin-top:6px' }, rules.map((r) => h('div', { class: 'catline', style: 'grid-template-columns:minmax(120px,1fr) minmax(120px,1fr) auto' },
+              h('span', { class: 'ellipsis', title: r.match_text }, r.match_text, ruleAmountText(r) ? h('span', { class: 'muted small' }, ` · ${ruleAmountText(r)}`) : null),
+              h('span', { class: 'muted small' }, does(r) || '—'), btn('Edit', () => add(r), 'link')))))),
+        h('h3', {}, 'What a rule can do'),
+        h('div', { class: 'grid two' },
+          idea('Catch every spelling', 'One rule can hold several names for the same thing, with commas: “starbucks, dunkin” goes to Dining Out.', { match_text: 'starbucks, dunkin', category_id: cat('Dining Out') }),
+          idea('Look at the amount', 'A Zelle payment of exactly $1,500 is the rent. Any other Zelle payment isn’t touched.', { match_text: 'zelle', category_id: cat('Rent / Mortgage'), amount_min: 150000, amount_max: 150000 }),
+          idea('Leave it for you', 'Amazon could be anything, so don’t guess: leave it uncategorized and you sort each one.', { match_text: 'amazon, amzn', uncategorize: 1 }),
+          idea('Clean up the name', 'Turn “SQ *MAPLE ST BAKERY 552” into “Maple Street Bakery”.', { match_text: 'maple st bakery', rename_to: 'Maple Street Bakery', category_id: cat('Dining Out') })),
+        h('p', { class: 'muted small' }, 'Later, the quickest way is on the Transactions page: pick a category, then click “Always do this”. All your rules are on Rules & categories.')),
+      next: {}, skip: null,
+    };
+  },
+
+  async report(s) {
+    let st = await api('GET', '/api/report/auto');
+    const to = h('input', { type: 'email', multiple: true, value: s.report_to, placeholder: 'name@example.com' });
+    const day = h('select', { 'aria-label': 'Day of the month' }, Array.from({ length: 28 }, (_, i) => h('option', { value: String(i + 1) }, ordinal(i + 1))));
+    day.value = String(st.day);
+    const had = st.progress.days || [];  // someone coming back may already have several days
+    const mid = h('select', { 'aria-label': 'Mid-month update' }, h('option', { value: '' }, 'No'), h('option', { value: '15' }, 'On the 15th'), h('option', { value: '15,25' }, 'On the 15th and 25th'));
+    if (had.length && ![...mid.options].some((o) => o.value === had.join(','))) mid.append(h('option', { value: had.join(',') }, `On the ${had.map(ordinal).join(' and ')}`));
+    mid.value = had.join(',');
+    const start = h('select', { 'aria-label': 'First report' }, h('option', { value: 'next' }, monthLabel(monthAdd(st.month, 1))), h('option', { value: 'now' }, st.label));
+    start.value = st.state === 'scheduled' ? 'now' : 'next';
+    const fresh = !st.enabled && st.state !== 'sent';  // asks which month to begin with, so nothing goes out by surprise tonight
+    const first = h('span', { class: 'muted small' });
+    const firstNote = () => { first.textContent = start.value === 'next' ? `Goes out on or after the ${ordinal(Number(day.value))} of the month after.` : `Goes out at 6pm on or after the ${ordinal(Number(day.value))}, which could be today.`; };
+    start.addEventListener('change', firstNote);
+    day.addEventListener('change', firstNote);
+    firstNote();
+
+    const saveTo = (choice) => api('PUT', '/api/settings', { report_to: to.value.trim(), report_choice: choice });
+    const panel = h('div', {});
+    let choice = s.report_choice || (st.enabled || st.connected ? 'auto' : s.report_to ? 'self' : '');
+    const toCard = (n) => h('div', { class: 'card form', style: 'margin-bottom:14px' }, h('b', { class: 'full' }, `${n}Who gets it?`),
+      field('One or more email addresses, separated by commas. Add your own to get a copy.', to, 'full'));
+    const look = () => (s.transactions ? h('p', {}, btn('See what it looks like', async () => { try { await saveTo(choice); reportModal(); } catch (e) { fail(e); } })) : null);
+    const repaint = async () => { st = await api('GET', '/api/report/auto'); paint(); };
+    const gmailCard = () => h('div', { class: 'card', style: 'margin-bottom:14px' }, h('b', {}, '2. Connect the Gmail it comes from'),
+      st.connected
+        ? h('div', {}, h('p', { style: 'margin:6px 0 10px' }, h('span', { class: 'pos' }, '✓ '), 'Connected: ', h('b', {}, st.from)),
+          h('div', { class: 'toolbar', style: 'margin:0' }, btn('Send a test to myself', async (ev) => {
+            ev.target.disabled = true;
+            try { const r = await api('POST', '/api/report/send', { month: st.month, test: true }); toast(`Test sent to ${r.sent_to}. Check your inbox.`); } catch (e) { fail(e); }
+            ev.target.disabled = false;
+          }), h('span', { class: 'muted small' }, `Last month’s report, only to ${st.from}.`)))
+        : h('div', {}, h('p', { class: 'muted small', style: 'margin:4px 0 10px' }, 'It’s sent from your own Gmail, so nobody else handles it. It can go to any email address.'),
+          gmailForm(() => repaint().catch(fail)),
+          h('details', { style: 'margin-top:12px' }, h('summary', { class: 'small', style: 'cursor:pointer' }, 'Google won’t give you an app password? Sign in with Google instead (about 15 minutes)'),
+            h('div', { style: 'margin-top:8px' }, googleForm({ back: 'setup', before: () => saveTo('auto') })))));
+    const paint = () => {
+      if (choice === 'auto') {
+        panel.replaceChildren(toCard('1. '), gmailCard(),
+          h('div', { class: 'card form', style: 'margin-bottom:14px' }, h('b', { class: 'full' }, '3. When should it go out?'),
+            field('Each month, on or after the', day), field('Also send how the month is going so far', mid),
+            fresh ? field('First report', start) : null, fresh ? h('div', { style: 'align-self:end; padding-bottom:8px' }, first) : null,
+            h('p', { class: 'muted small full', style: 'margin:0' }, 'It waits until you’ve brought in every account’s files for the month, so nobody gets half a month. Windows checks at 6pm each day, or when this PC is next on; Wealthwright doesn’t need to be open.')),
+          ...[look(), h('p', {}, st.enabled ? h('b', {}, 'Automatic reports are on. Next saves your changes.') : ['Click ', h('b', {}, 'Next'), ' to turn it on.'])].filter(Boolean));
+      } else if (choice === 'self') {
+        panel.replaceChildren(...[toCard(''), h('p', {}, 'Once a month, click ', h('b', {}, 'Email report…'), ' on the Budget page. It makes an email draft with the report inside: open it, check it, and send it from your own mail app.'), look()].filter(Boolean));
+      } else panel.replaceChildren();
+    };
+    const pick = h('div', { class: 'card', style: 'display:grid; gap:10px; margin-bottom:14px' }, [
+      ['auto', 'Yes, send it by itself', 'Takes a few minutes to set up here, once. Needs a Gmail account.'],
+      ['self', 'Yes, but I’ll send it myself', 'Wealthwright writes the email and you press send. Works with any email.'],
+      ['no', 'No, thanks', 'You can turn it on later under Rules & categories.'],
+    ].map(([v, label, text]) => h('label', { class: 'check', style: 'align-items:flex-start' }, h('input', { type: 'radio', name: 'report-choice', value: v, checked: choice === v, onchange: () => { choice = v; paint(); } }),
+      h('span', {}, h('b', {}, label), h('div', { class: 'muted small' }, text)))));
+    paint();
+    const off = async () => { if (st.enabled) await api('PUT', '/api/report/auto', { enabled: false }); };
+    return {
+      title: 'Want a monthly report by email?', intro: 'A short email with what was spent against the budget, and what went over. Good for a partner who won’t open the app, or as a reminder to yourself.',
+      body: h('div', {}, pick, panel),
+      next: { run: async () => {
+        if (!choice) { toast('Pick one of the three first, or click Skip.'); return false; }
+        if (choice === 'no') { await off(); await api('PUT', '/api/settings', { report_choice: 'no' }); return true; }
+        if (!to.value.trim() || !to.checkValidity()) { toast(to.value.trim() ? 'That email address doesn’t look right.' : 'Add who gets the report.', { error: true }); to.focus(); return false; }
+        await saveTo(choice);
+        if (choice === 'self') { await off(); return true; }
+        if (!st.connected) { toast('Connect Gmail first (number 2), or choose “I’ll send it myself”. To finish this later, click Skip.', { error: true, timeout: 9000 }); return false; }
+        if (state.demo || state.practice) { toast(`This is a ${state.demo ? 'demo' : 'practice copy'}, so automatic sending wasn’t really turned on. Everything else works the same.`, { timeout: 9000 }); return true; }
+        await api('PUT', '/api/report/auto', { enabled: true, day: day.value, progress_days: mid.value, ...(fresh ? { start: start.value } : {}) });
+        toast(`Automatic reports are on.${fresh ? ` The first one is for ${start.selectedOptions[0].textContent}.` : ''}`, { timeout: 7000 });
+        return true;
+      } }, skip: 'Skip',
     };
   },
 

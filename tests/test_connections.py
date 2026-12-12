@@ -222,6 +222,12 @@ for k in range(3):
 st = store.setup_status(f)
 check("it follows along", (st["accounts"], st["balances"], st["transactions"], st["uncategorized"]) == (1, 1, 3, 3)
       and [(x["payee"], x["count"]) for x in st["shops"]] == [("Juniper Lane", 3)], st)
+check("the rules it came with don't count as theirs", st["rules"] == 0)
+store.save_rule(f, {"match_text": "juniper lane", "category_id": f.execute("SELECT id FROM categories WHERE name = 'Shopping'").fetchone()[0]})
+check("their own do", store.setup_status(f)["rules"] == 1)
+check("the report question starts unanswered", (st["report_choice"], st["auto_send"]) == ("", False))
+store.save_settings(f, {"report_choice": "no"})
+check("and no is an answer", store.setup_status(f)["report_choice"] == "no")
 f.execute("DELETE FROM settings")
 f.commit()
 store.init(str(tmp / "new.db"))
@@ -258,6 +264,12 @@ check("a card that doesn't run isn't saved", http("POST", "/api/addons", {"text"
 csv = base64.b64encode(b"Posted,Payee,Amount\n01/05/2026,ROBIN SMITH,-5.00\n").decode()
 code, r = http("POST", "/api/bank-layouts/mask", {"filename": "a.csv", "content": csv})
 check("the page can mask a file", code == 200 and "ROBIN" not in r["text"] and "Payee" in r["text"], r)
+app.mailer.start_google = lambda *a: "https://accounts.example"
+for back, page in (("setup", "/#/setup?step=report&amp;gmail="), ("", "/#/settings?gmail="), ("https://evil.example", "/#/settings?gmail=")):
+    app.report_google_start(None, {}, {"back": back})
+    out = app.report_google_done(store.connect(db), {"state": "x", "error": "access_denied"}, {})
+    out = next(v for v in vars(out).values() if isinstance(v, bytes)).decode()
+    check(f"Google sign-in comes back to where it began ({back or 'settings'})", page in out and "evil" not in out, out)
 server.shutdown()
 
 print(f"\n{len(fails)} failure(s)")

@@ -310,19 +310,26 @@ def remove_account(conn):
     unschedule()
 
 
-def send(conn, month, note="", to=None, smtp=_smtp, through=None):
-    """Email the report for `month` now (with `through`, the month so far). Returns the address(es) it went to."""
+def send(conn, month, note="", to=None, smtp=_smtp, through=None, test=False):
+    """Email the report for `month` now (with `through`, the month so far). Returns the address(es) it went to.
+    A test goes only to the address it's sent from, and isn't remembered, so the real one still goes out."""
     s = store.get_settings(conn)
     to = (to if to is not None else s.get("report_to") or "").strip()
     user = s.get("report_from")
     if not user or not connected(s):
         raise UserError("Connect Gmail first (Rules & categories → Monthly report).")
+    if test:
+        to = user
     if not to:
         raise UserError("Add who the report goes to first.")
     d = report.data(conn, month, through=through)
     msg = report.message(d, to, note, sender=user)
     if not msg["To"]:
         raise UserError("That doesn't look like an email address.")
+    if test:
+        subject = msg["Subject"]
+        del msg["Subject"]
+        msg["Subject"] = f"Test: {subject}"
     if method(s) == "google":
         _send_google(msg)
     else:
@@ -332,6 +339,8 @@ def send(conn, month, note="", to=None, smtp=_smtp, through=None):
                 server.send_message(msg)
         except OSError as e:
             raise UserError(f"Couldn't reach Gmail: {e}")
+    if test:
+        return msg["To"]
     if through:  # a progress report: remembered by its date, so each scheduled day goes once
         store.save_settings(conn, {"report_to": to, "progress_last_sent": max(s.get("progress_last_sent") or "", through)})
     else:
@@ -385,9 +394,12 @@ def progress_status(conn, today=None):
     if not days:
         st["state"] = "off"
         return st
-    past = [d for d in days if d <= today.day]
+    start = s.get("auto_from") or ""  # nothing due on or before this day: they asked to start with the next one
+    past = [d for d in days if d <= today.day and today.replace(day=d).isoformat() > start]
     if not past:
-        st.update(state="scheduled", date=today.replace(day=days[0]).isoformat())
+        later = [d for d in days if d > today.day]
+        next_month = (today.replace(day=1) + dt.timedelta(days=32)).replace(day=days[0])
+        st.update(state="scheduled", date=(today.replace(day=later[0]) if later else next_month).isoformat())
         return st
     day = today.replace(day=max(past)).isoformat()
     st["date"] = day
@@ -437,8 +449,11 @@ def auto_status(conn, today=None):
     except ValueError:
         pass
     st["progress"] = progress_status(conn, today)
+    first = (s.get("auto_from") or "")[:7]  # the first month they asked for
     if (s.get("report_last_sent") or "") >= month:
         st["state"] = "sent"
+    elif month < first:
+        st.update(state="later", first=report.month_label(first))
     elif today.day < day:
         st["state"] = "scheduled"
     else:
@@ -543,7 +558,8 @@ def unschedule():
         _schtasks("/Delete", "/TN", TASK_NAME, "/F")
 
 
-def set_auto(conn, enabled, db_path, day=None, progress=None):
+def set_auto(conn, enabled, db_path, day=None, progress=None, start=None):
+    """`start`: "next" begins with the month that's under way, "now" with last month; None leaves it as it was."""
     if enabled:
         s = store.get_settings(conn)
         if not connected(s):
@@ -554,6 +570,8 @@ def set_auto(conn, enabled, db_path, day=None, progress=None):
     else:
         unschedule()
     data = {"auto_send": "1" if enabled else ""}
+    if start is not None:
+        data["auto_from"] = store.today() if start == "next" else ""
     if day is not None:
         data["auto_send_day"] = str(send_day({"auto_send_day": day}))
     if progress is not None:

@@ -43,7 +43,7 @@ Your data stays put unless you turn something on. There are no analytics, and no
 
 ## First-time setup (about 20 minutes)
 
-The first time you open Wealthwright, a guide walks you through it: your accounts, your transactions, sorting your usual shops, budgets from what you really spend, the emailed report, and what the dashboard shows. Skip any step and come back later; the dashboard shows what's left until you finish or hide it. Open it again any time from **Rules & categories → Open the setup guide**.
+The first time you open Wealthwright, a guide walks you through it: your accounts, your transactions (and teaching it a bank it doesn't know), sorting your usual shops, rules, budgets from what you really spend, whether you want the report emailed automatically, and what the dashboard shows. Skip any step and come back later; the dashboard shows what's left until you finish or hide it. Open it again any time from **Rules & categories → Open the setup guide**.
 
 Tip: on an account's **History** you can paste past month-end balances (`2025-10-31, 12500.00`, one per line), so the net worth chart starts with some history.
 
@@ -77,7 +77,7 @@ If you'd rather not download files, [SimpleFIN Bridge](https://beta-bridge.simpl
 
 ### Teach it a bank it doesn't know
 
-Any CSV works through the column mapper. For another bank's PDF statement, or an odd CSV, click **Teach it this bank** on the file. Wealthwright makes a copy with every digit turned into a 9 and names, shops and other words into X's, all on your computer. Look it over, copy it into Claude, ChatGPT or any other AI, and paste the answer back. Wealthwright tries it on the real file, checks the transactions against the statement's own balances, and shows you what it found before you keep it. If a bank changes its files later, do the same again. If something's wrong, **copy what to tell your AI** has no real numbers or names in it either.
+Any CSV works through the column mapper. For another bank's PDF statement, or an odd CSV, use **Teach it another bank's files** in the setup guide or on Import, or click **Teach it this bank** on a file you've dropped in. Wealthwright makes a copy with every digit turned into a 9 and names, shops and other words into X's, all on your computer. Look it over, copy it into Claude, ChatGPT or any other AI, and paste the answer back. Wealthwright tries it on the real file, checks the transactions against the statement's own balances, and shows you what it found before you keep it. If a bank changes its files later, do the same again. If something's wrong, **copy what to tell your AI** has no real numbers or names in it either.
 
 ## Customize
 
@@ -193,7 +193,11 @@ A credit card payment shows up twice: money out of checking and a payment into t
 
 ### Connect Gmail (once)
 
-Wealthwright sends through your Gmail using **Google sign-in** with your own private Google Cloud app. It only gets permission to *send* mail, not to read your inbox. The setup is free and takes about 15 minutes, once:
+The setup guide's report step asks whether you want it sent automatically and does all of this with you. The same settings are under **Rules & categories → Monthly report**.
+
+**Quickest, about 3 minutes: an app password.** Turn on 2-Step Verification for your Google account, make an [app password](https://myaccount.google.com/apppasswords) named Wealthwright, and paste it in. Google doesn't limit what an app password can do, so don't share it; Wealthwright only uses it to send. Some accounts don't offer app passwords. Those use Google sign-in:
+
+**Google sign-in** uses your own private Google Cloud app. It only gets permission to *send* mail, not to read your inbox. The setup is free and takes about 15 minutes, once:
 
 1. [Create a Google Cloud project](https://console.cloud.google.com/projectcreate) named "Wealthwright", signed in with your Gmail. No card needed.
 2. With that project selected, open the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com) and click **Enable**.
@@ -203,8 +207,6 @@ Wealthwright sends through your Gmail using **Google sign-in** with your own pri
 6. In Wealthwright, **Rules & categories → Monthly report**, paste them in and click **Sign in with Google**. Google will warn that it "hasn't verified this app". That's expected for your own private app: click **Advanced → Go to Wealthwright**, tick **Send email on your behalf**, and continue. You land back in Wealthwright, connected.
 
 The sign-in is kept in Windows Credential Manager (as "Wealthwright Google sign-in"), not in Wealthwright's data file or its backups. **Disconnect** removes it and cancels it at Google. You can also remove Wealthwright at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
-
-If your Google account offers [app passwords](https://myaccount.google.com/apppasswords), "Or use a Gmail app password instead" on the same page is a quicker alternative.
 
 ### Send it automatically
 

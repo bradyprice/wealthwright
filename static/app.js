@@ -241,7 +241,7 @@ async function refreshMeta() {
   state.stamp = b.stamp;
   Object.assign(state, { accounts: b.accounts, categories: b.categories, accountTypes: b.account_types,
     today: b.today, dbPath: b.db_path, backupDir: b.backup_dir, backupProblem: b.backup_problem, returnsPending: b.returns,
-    suggestions: b.suggestions, household: b.household, demo: b.demo, setupDone: b.setup_done });
+    suggestions: b.suggestions, household: b.household, demo: b.demo, practice: b.practice, setupDone: b.setup_done });
   paintReturnsBadge();
   paintSuggestionsBadge();
   $('#side-foot').replaceChildren(...[b.household && h('div', {}, b.household), b.demo && h('div', { class: 'badge warn' }, 'Demo: made-up data'),
@@ -1158,7 +1158,7 @@ function ruleModal(rule = {}, onDone) {
     if (!text.value.trim()) { preview.replaceChildren(); return; }
     // Commas separate alternatives, so "RIVERTON, OH, US" is three terms. Say which ones are too short to use.
     const ignoredNote = (list) => (list && list.length ? h('div', { class: 'small', style: 'color:var(--warn)' },
-      `Ignored: ${list.map((t) => `“${t}”`).join(', ')}, too short to match on. Commas separate alternatives; put text with a comma in double quotes to match it as one.`) : null);
+      `Ignored: ${list.map((t) => `“${t}”`).join(', ')}, too short to match on. Commas separate alternatives; put text with a comma in double quotes to match it as one.`) : '');
     let p;
     try { p = await api('POST', '/api/rules/preview', { match_text: text.value, account_id: acct.value || null, ...amounts() }); } catch { return; }
     if (mine !== seq) return;
@@ -1880,7 +1880,7 @@ async function reportModal(month) {
     h('div', { style: 'margin:12px 0 6px' }, subject), frame,
     h('p', { class: 'muted small' }, canSend
       ? `“Send now” emails it from ${settings.report_from}. “Download email draft” saves an .eml file to open and send from your mail app instead. The address is saved for next month.`
-      : 'This downloads an email draft (.eml) that’s already addressed with the report inside. Open it and it appears in your mail app ready to send. To send straight from Wealthwright, set up Gmail on the Rules & categories page. The address is saved for next month.')), [
+      : 'This downloads an email draft (.eml) that’s already addressed with the report inside. Open it and it appears in your mail app ready to send. To send straight from Wealthwright, connect Gmail in the setup guide or on the Rules & categories page. The address is saved for next month.')), [
     h('button', { class: 'left', onclick: () => frame.contentWindow && frame.contentWindow.print() }, 'Print / save as PDF'),
     btn('Close', () => close()),
     btn('Download email draft', download, canSend ? '' : 'primary'),
@@ -1909,7 +1909,7 @@ function reportCard(settings) {
           try { await api('DELETE', '/api/report/gmail'); paint(); } catch (e) { fail(e); }
         }, 'link'))
       : h('div', {}, googleForm(), h('details', { style: 'margin-top:10px' },
-        h('summary', { class: 'small', style: 'cursor:pointer' }, 'Or use a Gmail app password instead'), gmailForm(paint)));
+        h('summary', { class: 'small', style: 'cursor:pointer' }, 'Or use a Gmail app password instead (about 3 minutes)'), gmailForm(paint)));
 
     const day = h('select', { 'aria-label': 'Day of the month' }, Array.from({ length: 28 }, (_, i) => h('option', { value: String(i + 1) }, ordinal(i + 1))));
     day.value = String(st.day);
@@ -1924,8 +1924,9 @@ function reportCard(settings) {
     pdays.addEventListener('change', saveAuto);
     const p = st.progress;
     const dayLabel = (iso) => `the ${ordinal(Number(iso.slice(8)))}`;
+    const thisOne = p.date && p.date.slice(0, 7) === thisMonth();
     const progressText = !st.enabled || p.state === 'off' ? null
-      : p.state === 'scheduled' ? `This month’s so-far report goes out on ${dayLabel(p.date)}.`
+      : p.state === 'scheduled' ? `${thisOne ? 'This' : 'Next'} month’s so-far report goes out on ${dayLabel(p.date)}.`
       : p.state === 'sent' ? `So-far report for ${dayLabel(p.date)} sent.` + (p.next ? ` Next one: ${dayLabel(p.next)}.` : '')
       : p.state === 'waiting' ? `So-far report for ${dayLabel(p.date)} is waiting on files from the last week: ${p.waiting_on.join(', ')}.`
       : p.state === 'empty' ? 'No transactions yet this month, so there’s no so-far report to send.'
@@ -1934,6 +1935,7 @@ function reportCard(settings) {
     const statusText = !st.enabled ? null
       : st.state === 'sent' ? `${st.label} report sent. Next one goes out on or after the ${ordinal(st.day)}.`
       : st.state === 'scheduled' ? `${st.label} report goes out on or after the ${ordinal(st.day)}, once every account has its ${st.label.split(' ')[0]} file.`
+      : st.state === 'later' ? `Starts with the ${st.first} report, on or after the ${ordinal(st.day)} of the month after.`
       : st.state === 'waiting' ? `${st.label} report is waiting on: ${st.waiting_on.join(', ')}. Import their files and it sends within a day.`
       : st.state === 'empty' ? `Wealthwright has no ${st.label} transactions, so there’s no report to send for it. ${monthLabel(monthAdd(st.month, 1))}’s report goes out on or after the ${ordinal(st.day)} of the month after.`
       : `${st.label} report is ready and goes out at the next check (daily at 6pm, or when this PC is next on).`;
@@ -1963,7 +1965,8 @@ function reportCard(settings) {
   return box;
 }
 
-function googleForm() {
+/** `before` runs first (to save what's typed on the page, since Google takes over the tab); `back` says where to return. */
+function googleForm({ before = null, back = '' } = {}) {
   const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text + ' ↗');
   const cid = h('input', { placeholder: '…apps.googleusercontent.com, or paste the downloaded JSON', autocomplete: 'off', style: 'width:340px' });
   const secret = h('input', { type: 'password', placeholder: 'GOCSPX-…', autocomplete: 'new-password', style: 'width:200px' });
@@ -1982,7 +1985,8 @@ function googleForm() {
       btn('Sign in with Google', async (ev) => {
         ev.target.disabled = true;
         try {
-          const r = await api('POST', '/api/report/google', { client_id: cid.value, client_secret: secret.value });
+          if (before) await before();
+          const r = await api('POST', '/api/report/google', { client_id: cid.value, client_secret: secret.value, back });
           location.href = r.url;  // Google brings the browser back to Wealthwright when you're done
         } catch (e) { fail(e); ev.target.disabled = false; }
       }, 'primary')),
@@ -1993,9 +1997,13 @@ function gmailForm(done) {
   const from = h('input', { type: 'email', placeholder: 'you@gmail.com', autocomplete: 'off' });
   const pw = h('input', { type: 'password', placeholder: '16 letters', autocomplete: 'new-password', style: 'width:180px' });
   return h('div', { style: 'margin-top:8px' },
-    h('p', { style: 'margin:0 0 8px' }, 'If your Google account offers app passwords, this is quicker: a separate password for Wealthwright that can only send mail, and that you can cancel at any time. Make one at ',
-      h('a', { href: 'https://myaccount.google.com/apppasswords', target: '_blank', rel: 'noopener noreferrer' }, 'myaccount.google.com/apppasswords ↗'),
-      ' (it needs 2-Step Verification on). It’s kept in Windows Credential Manager, not in Wealthwright’s data file.'),
+    h('p', { style: 'margin:0 0 6px' }, 'An app password is an extra password you make for one program, so you never type your real one here. You can cancel it at Google any time.'),
+    h('ol', { class: 'small', style: 'margin:0 0 10px; padding-left:20px' },
+      h('li', {}, 'Open ', h('a', { href: 'https://myaccount.google.com/apppasswords', target: '_blank', rel: 'noopener noreferrer' }, 'Google’s app passwords page ↗'), ' and sign in with the Gmail the report should come from.'),
+      h('li', {}, 'If Google says it isn’t available, turn on ', h('a', { href: 'https://myaccount.google.com/signinoptions/two-step-verification', target: '_blank', rel: 'noopener noreferrer' }, '2-Step Verification ↗'), ' and open the page again. Some accounts never offer it; use Google sign-in for those.'),
+      h('li', {}, 'Type ', h('b', {}, 'Wealthwright'), ' as the name and click ', h('b', {}, 'Create'), '. Google shows 16 letters, once.'),
+      h('li', {}, 'Paste them here and click ', h('b', {}, 'Connect'), '.')),
+    h('p', { class: 'muted small', style: 'margin:0 0 8px' }, 'Wealthwright only uses it to send your reports, but Google doesn’t limit what an app password can do, so don’t share it. It’s kept in Windows Credential Manager, not in your data file.'),
     h('div', { class: 'toolbar', style: 'margin:0' }, field('Gmail address', from), field('App password', pw),
       btn('Connect', async (ev) => {
         ev.target.disabled = true;
@@ -2299,7 +2307,7 @@ function dropZone(input) {
   const drop = h('div', { class: 'drop', tabindex: 0, role: 'button', onclick: () => input.click(),
     onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } } },
     h('b', {}, 'Drop bank files here, or click to choose'),
-    h('div', { class: 'muted small' }, 'CSV, QFX or OFX from any bank, and statement PDFs from Chase, Discover and Ally. For another bank’s PDF, the app shows you how to teach it with AI.'));
+    h('div', { class: 'muted small' }, 'CSV, QFX or OFX from any bank, and statement PDFs from Chase, Discover and Ally. For another bank’s PDF, see “Teach it another bank’s files” below.'));
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files); });
@@ -2323,6 +2331,7 @@ async function renderImport() {
     autoBox, syncBox, checklistEl(),
     h('h3', {}, 'Import files yourself'),
     drop, input, cardsBox,
+    teachHelp(false),
     h('h3', {}, 'Recent imports'), historyBox,
     importHelp());
   paintCards();
@@ -2429,15 +2438,20 @@ function importHelp() {
     h('p', { class: 'muted small' }, 'Duplicates are skipped automatically, so overlapping date ranges are fine. Every import can be undone below. For files that import by themselves, prefer QFX/OFX: it carries the account number, so it matches on its own.'));
 }
 
-function addFiles(files) {
-  for (const file of files) {
-    const card = { name: file.name, content: null, flip: false, mapping: null, accounts: {}, account_map: {},
-      preview: null, selected: [], done: {}, loading: true, error: null, showMapping: false };
-    state.cards.unshift(card);
-    file.arrayBuffer().then((buf) => { card.content = b64(buf); previewCard(card); }, (e) => { card.error = e.message; card.loading = false; paintCards(); });
-  }
+/** Put a file on the page and read it. Resolves to its card once it's been read (or couldn't be). */
+async function addFile(file) {
+  const card = { name: file.name, content: null, flip: false, mapping: null, accounts: {}, account_map: {},
+    preview: null, selected: [], done: {}, loading: true, error: null, showMapping: false };
+  state.cards.unshift(card);
   paintCards();
+  try {
+    card.content = b64(await file.arrayBuffer());
+    await previewCard(card);
+  } catch (e) { card.error = e.message; card.loading = false; paintCards(); }
+  return card;
 }
+
+function addFiles(files) { for (const file of files) addFile(file); }
 
 function payloadOf(card, extra = {}) {
   return { filename: card.name, content: card.content, flip: card.flip, mapping: card.mapping,

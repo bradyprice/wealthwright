@@ -2005,9 +2005,10 @@ SETTING_KEYS = ("report_to", "watch_enabled", "watch_folder",
                 "dashboard_layout", "report_layout",   # what's shown, in order (addons.layout)
                 "report_voice",                        # "we" (a household) or "i" (one person)
                 "ai_access", "setup_done",
+                "report_choice",                       # the setup guide's answer: "auto", "self" or "no"
                 "simplefin_on", "simplefin_last", "simplefin_note", "simplefin_calls",
                 # Set by mailer.py, not by the page directly.
-                "report_from", "mail_method", "report_last_sent", "auto_send", "auto_send_day", "auto_send_last_run",
+                "report_from", "mail_method", "report_last_sent", "auto_send", "auto_send_day", "auto_send_last_run", "auto_from",
                 "progress_days", "progress_last_sent")
 
 
@@ -2027,7 +2028,10 @@ def setup_status(conn):
     shops = rows(conn.execute(f"""SELECT t.payee, MAX(t.original_description) AS description, COUNT(*) AS count, SUM(t.amount) AS total
                                   {loose} GROUP BY t.payee ORDER BY COUNT(*) DESC, ABS(SUM(t.amount)) DESC LIMIT 12"""))
     return {"done": s.get("setup_done") == "1", "household": s.get("household") or "", "voice": s.get("report_voice") or "",
-            "report_to": s.get("report_to") or "", "accounts": n("SELECT COUNT(*) FROM accounts WHERE closed = 0"),
+            "report_to": s.get("report_to") or "", "report_choice": s.get("report_choice") or "",
+            "auto_send": s.get("auto_send") == "1",
+            "rules": sum(1 for r in conn.execute("SELECT match_text FROM rules") if r["match_text"] not in {t for t, _ in DEFAULT_RULES}),
+            "accounts": n("SELECT COUNT(*) FROM accounts WHERE closed = 0"),
             "spending_accounts": n("SELECT COUNT(*) FROM accounts WHERE closed = 0 AND track_spending = 1"),
             "balances": n("SELECT COUNT(DISTINCT account_id) FROM balances"), "transactions": txns,
             "uncategorized": n(f"SELECT COUNT(*) {loose}"), "shops": shops,

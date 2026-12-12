@@ -156,6 +156,30 @@ mailer.set_auto(c, True, db, 5, "")
 check("no days: no so-far reports", mailer.progress_status(c, dt.date(2027, 2, 15))["state"] == "off")
 store.save_settings(c, {"report_last_sent": "2026-11"})
 
+# Turning it on partway through a month: "next" starts with the month under way, so nothing goes out that evening
+real_today, store.today = store.today, lambda: "2026-12-20"
+store.save_settings(c, {"report_last_sent": "", "progress_last_sent": ""})
+mailer.set_auto(c, True, db, 5, "15,25", start="next")
+store.today = real_today
+st = mailer.auto_status(c, dt.date(2026, 12, 20))
+check("starting with the next one holds last month's back", st["state"] == "later" and st["first"] == "December 2026", st)
+check("and the so-far day that's just gone", st["progress"]["state"] == "scheduled" and st["progress"]["date"] == "2026-12-25", st["progress"])
+sent_before = len(FakeSMTP.sent)
+res = mailer.run_auto(c, dt.date(2026, 12, 20), smtp=FakeSMTP)
+check("so nothing goes out that evening", len(FakeSMTP.sent) == sent_before, res)
+check("the month it started in is due as usual", mailer.auto_status(c, dt.date(2027, 1, 6))["state"] != "later")
+mailer.set_auto(c, True, db, 5, "15")
+check("other changes leave the start alone", mailer.auto_status(c, dt.date(2026, 12, 20))["state"] == "later")
+check("past the last day, the next one is next month's", mailer.progress_status(c, dt.date(2026, 12, 20))["date"] == "2027-01-15")
+mailer.set_auto(c, True, db, 5, "", start="now")
+check("starting now doesn't", mailer.auto_status(c, dt.date(2026, 12, 20))["state"] != "later")
+
+# A test goes only to the sender, and doesn't count as the month's report
+FakeSMTP.sent.clear()
+check("a test goes to yourself", mailer.send(c, "2026-11", smtp=FakeSMTP, test=True) == "us@gmail.com"
+      and [m["To"] for m in FakeSMTP.sent] == ["us@gmail.com"] and FakeSMTP.sent[0]["Subject"].startswith("Test: "))
+check("a test isn't remembered", not store.get_settings(c)["report_last_sent"] and "sam@example.com" in store.get_settings(c)["report_to"])
+
 # A changed password shows up as a failed run, not a crash
 store.save_settings(c, {"report_last_sent": "2026-10"})
 vault["pw"] = "revoked"

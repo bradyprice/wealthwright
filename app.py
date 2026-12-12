@@ -430,7 +430,7 @@ def get_settings(conn, q, body):
 @route("PUT", r"/api/settings")
 def put_settings(conn, q, body):
     return store.save_settings(conn, {k: v for k, v in body.items() if k in (
-        "report_to", "watch_enabled", "watch_folder", "household", "report_voice", "setup_done")})
+        "report_to", "watch_enabled", "watch_folder", "household", "report_voice", "report_choice", "setup_done")})
 
 
 # the setup guide for new users
@@ -571,7 +571,7 @@ def report_auto(conn, q, body):
 
 @route("PUT", r"/api/report/auto")
 def report_auto_set(conn, q, body):
-    mailer.set_auto(conn, bool(body.get("enabled")), CONFIG["db"], body.get("day"), body.get("progress_days"))
+    mailer.set_auto(conn, bool(body.get("enabled")), CONFIG["db"], body.get("day"), body.get("progress_days"), body.get("start"))
     return mailer.auto_status(conn)
 
 
@@ -581,20 +581,24 @@ def report_gmail(conn, q, body):
     return mailer.auto_status(conn)
 
 
+AFTER_GOOGLE = {"page": "/#/settings?"}  # where in the page the sign-in began
+
+
 @route("POST", r"/api/report/google")
 def report_google_start(conn, q, body):
+    AFTER_GOOGLE["page"] = "/#/setup?step=report&" if body.get("back") == "setup" else "/#/settings?"
     redirect = f"http://127.0.0.1:{CONFIG['port']}/api/oauth/callback"
     return {"url": mailer.start_google(body.get("client_id"), body.get("client_secret"), redirect)}
 
 
 @route("GET", r"/api/oauth/callback")
 def report_google_done(conn, q, body):
-    """Google sends the browser here after sign-in; go back to the settings page either way."""
+    """Google sends the browser here after sign-in; go back to where it began either way."""
     try:
         mailer.finish_google(conn, q)
-        target, msg = "/#/settings?gmail=connected", "Gmail connected."
+        target, msg = AFTER_GOOGLE["page"] + "gmail=connected", "Gmail connected."
     except UserError as e:
-        target, msg = "/#/settings?gmail=" + quote(str(e)), str(e)
+        target, msg = AFTER_GOOGLE["page"] + "gmail=" + quote(str(e)), str(e)
     page = (f'<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={html.escape(target)}">'
             f'<title>Wealthwright</title><p style="font-family:system-ui">{html.escape(msg)} '
             f'<a href="{html.escape(target)}">Back to Wealthwright</a></p>')
@@ -609,7 +613,7 @@ def report_gmail_remove(conn, q, body):
 
 @route("POST", r"/api/report/send")
 def report_send(conn, q, body):
-    to = mailer.send(conn, body.get("month"), body.get("note") or "", body.get("to"))
+    to = mailer.send(conn, body.get("month"), body.get("note") or "", body.get("to"), test=bool(body.get("test")))
     return {"sent_to": to}
 
 
