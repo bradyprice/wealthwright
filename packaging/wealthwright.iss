@@ -48,8 +48,8 @@ Name: "{autodesktop}\Wealthwright"; Filename: "{app}\python\pythonw.exe"; Parame
 [Run]
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\app.py"""; WorkingDir: "{app}"; Description: "Open Wealthwright"; Flags: postinstall nowait skipifsilent
 ; Started by Wealthwright to update itself (updates.py): /UPDATE=1 opens it again with no new tab, 2 with one, 0 not at all.
-Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\app.py"" --no-browser"; WorkingDir: "{app}"; Flags: nowait; Check: UpdateOpens('1')
-Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\app.py"""; WorkingDir: "{app}"; Flags: nowait; Check: UpdateOpens('2')
+Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\app.py"" --no-browser --updated"; WorkingDir: "{app}"; Flags: nowait; Check: UpdateOpens('1')
+Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\app.py"" --updated"; WorkingDir: "{app}"; Flags: nowait; Check: UpdateOpens('2')
 
 [UninstallRun]
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\app.py"" --remove"; WorkingDir: "{app}"; RunOnceId: "Remove"

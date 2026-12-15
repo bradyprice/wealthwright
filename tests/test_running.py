@@ -160,8 +160,19 @@ print(all(n.endswith("(practice)") for n in used + [mailer.CRED_TARGET, mailer.O
     # Installed by the Windows installer: the data lives apart from the program.
     (new / "installed.txt").write_text("", encoding="utf-8")
     home = tmp / "home"
-    i = start(new, env={"LOCALAPPDATA": str(home)})
-    wait_up(i)
+    if os.name == "nt":  # while an update is going in, a second start waits; the installer opens the new one with --updated
+        mark = temp / "Wealthwright-update" / "installing"
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text(str(time.time()), encoding="utf-8")
+        waiting = start(new, env={"LOCALAPPDATA": str(home), **here})
+        time.sleep(4)
+        check("a start during an update waits", waiting.poll() is None and not get("/api/version"))
+        i = start(new, "--updated", env={"LOCALAPPDATA": str(home), **here})
+        check("the copy the installer opens starts anyway", wait_up(i).get("app") == "Wealthwright")
+        check("and the waiting one then leaves it be", waiting.wait(timeout=20) == 0 and not mark.exists())
+    else:
+        i = start(new, env={"LOCALAPPDATA": str(home)})
+        wait_up(i)
     check("an installed copy keeps its data outside the program folder", (home / "Wealthwright" / "finance.db").exists() and not (new / "data").exists())
     r = start(new, "--remove", env={"LOCALAPPDATA": str(home)})
     out = r.communicate(timeout=60)[0]

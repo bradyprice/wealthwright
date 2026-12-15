@@ -854,13 +854,14 @@ def make_way(port, no_browser):
 
 
 def wait_for_update(port, no_browser):
-    """Opened again while a new version is going in: wait for it, then show it."""
+    """Opened again while a new version is going in: wait until it's open, or until its files are in place and then
+    open it, since an update made when quitting doesn't open it by itself."""
     for _ in range(updates.STARTING):
         if isinstance(ask_running(port), dict):
             break
-        if about.stamp() != STAMP and not updates.installing():  # in place, and nothing is opening it
+        if about.stamp() != STAMP:  # the new files are in
             time.sleep(5)
-            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]], close_fds=True)
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *sys.argv[1:], "--updated"], close_fds=True)
             return
         time.sleep(1)
     else:
@@ -924,6 +925,7 @@ def main():
                    help="send last month's report if it's due, then exit (run by the scheduled task)")
     p.add_argument("--quit", action="store_true", help="close the copy that's running, then exit")
     p.add_argument("--remove", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--updated", action="store_true", help=argparse.SUPPRESS)  # opened by the installer after an update
     p.add_argument("--version", action="version", version=f"{about.NAME} {about.VERSION}")
     args = p.parse_args()
     args.port = args.port or (8770 if args.demo else 8771 if args.new_user else int(os.environ.get("WEALTHWRIGHT_PORT", CONFIG["port"])))
@@ -944,14 +946,14 @@ def main():
             remove()
         return
     usual = not (args.send_report or args.demo or args.new_user)
-    if usual and updates.installing():
+    if usual and updates.can_install() and updates.installing() and not args.updated:
         wait_for_update(args.port, args.no_browser)
         return
     if usual:
         updates.tidy()
     if not args.send_report:
         make_way(args.port, args.no_browser)
-    if usual and updates.at_start(CONFIG["db"], args.no_browser):
+    if usual and not args.updated and updates.at_start(CONFIG["db"], args.no_browser):
         return  # the installer puts the new version in and opens it
     if args.demo:
         shutil.rmtree(Path(CONFIG["db"]).parent, ignore_errors=True)

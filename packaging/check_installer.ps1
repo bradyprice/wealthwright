@@ -11,6 +11,8 @@ function Wait-Version {
         try { return Invoke-RestMethod http://127.0.0.1:8765/api/version } catch { Start-Sleep -Milliseconds 500 }
     }
     if (Test-Path "$env:LOCALAPPDATA\Wealthwright\log.txt") { Get-Content "$env:LOCALAPPDATA\Wealthwright\log.txt" }
+    if (Test-Path "$env:TEMP\Wealthwright-update") { Get-ChildItem "$env:TEMP\Wealthwright-update" | Format-Table Name, Length, LastWriteTime | Out-String }
+    Get-Process pythonw, Wealthwright-Setup* -ErrorAction SilentlyContinue | Format-Table Id, Name, StartTime | Out-String
     throw 'The app never answered.'
 }
 function Run-Setup { $p = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru; if ($p.ExitCode) { throw "Setup failed: $($p.ExitCode)" } }
