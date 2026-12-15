@@ -23,6 +23,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import subprocess
 import time
 import traceback
 import urllib.error
@@ -45,6 +46,7 @@ import pdftext
 import report
 import simplefin
 import store
+import updates
 from store import UserError
 
 HERE = Path(__file__).resolve().parent
@@ -70,7 +72,7 @@ PAGE_RULES = ("default-src 'self'; script-src 'self' https://cdnjs.cloudflare.co
 DEMO_BLOCKED = [("POST", r"/api/inbox/scan"), ("PUT", r"/api/inbox/settings"), ("PUT", r"/api/report/(auto|gmail)"),
                 ("DELETE", r"/api/report/gmail"), ("POST", r"/api/report/(google|send)"), ("GET", r"/api/oauth/callback"),
                 ("POST", r"/api/simplefin.*"), ("PUT", r"/api/simplefin.*"), ("DELETE", r"/api/simplefin.*"),
-                ("PUT", r"/api/backups"), ("POST", r"/api/backups")]
+                ("PUT", r"/api/backups"), ("POST", r"/api/backups"), ("PUT", r"/api/updates"), ("POST", r"/api/updates/.*")]
 
 
 # ---------------------------------------------------------------- routes
@@ -92,6 +94,7 @@ def bootstrap(conn, q, body):
             "backup_dir": "None in the demo" if CONFIG["demo"] else str(backups.folder(CONFIG["db"])), "backup_problem": backups.problem,
             "today": store.today(), "returns": len(store.find_returns(conn)), "suggestions": assistant.count(conn),
             "household": store.get_settings(conn).get("household") or "", "demo": CONFIG["demo"], "practice": CONFIG["practice"],
+            "update": None if CONFIG["demo"] or CONFIG["practice"] else updates.status(conn),
             "setup_done": store.get_settings(conn).get("setup_done") == "1", "version": about.VERSION, "stamp": STAMP}
 
 
@@ -127,9 +130,47 @@ def backup_now(conn, q, body):
 
 @route("POST", r"/api/quit")
 def quit_app(conn, q, body):
+    out = {"ok": True}
+    if (body or {}).get("page") and not (CONFIG["demo"] or CONFIG["practice"]):  # Quit on the page, not another copy or the installer
+        s = updates.status(conn)
+        if s["auto"] and s["ready"] and not s["problem"]:
+            updates.state["on_exit"] = (updates.ready(conn), "0")
+            out["updating"] = s["version"]
     if SERVER:
         threading.Timer(0.3, SERVER.shutdown).start()  # after this answer is sent
-    return {"ok": True}
+    return out
+
+
+@route("GET", r"/api/updates")
+def get_updates(conn, q, body):
+    return updates.status(conn)
+
+
+@route("PUT", r"/api/updates")
+def put_updates(conn, q, body):
+    return updates.save(conn, body)
+
+
+@route("POST", r"/api/updates/look")
+def look_for_updates(conn, q, body):
+    s = updates.look(conn, force=True)
+    if s["version"] and s["auto"]:
+        updates.download(conn)
+    return updates.status(conn)
+
+
+@route("POST", r"/api/updates/install")
+def install_update(conn, q, body):
+    """Update now: close, then the installer puts the new version in and opens it again."""
+    path = updates.download(conn)
+    if not path:
+        s = updates.status(conn)
+        raise UserError(s["problem"] or (f"Version {s['version']} can't be installed from here. Download it from the release page instead."
+                                         if s["version"] else "There's no newer version to install."))
+    updates.state["on_exit"] = (path, "1")
+    if SERVER:
+        threading.Timer(0.3, SERVER.shutdown).start()
+    return {"ok": True, "version": updates.status(conn)["version"]}
 
 
 @route("GET", r"/api/dashboard")
@@ -812,6 +853,23 @@ def make_way(port, no_browser):
     sys.exit(1)
 
 
+def wait_for_update(port, no_browser):
+    """Opened again while a new version is going in: wait for it, then show it."""
+    for _ in range(updates.STARTING):
+        if isinstance(ask_running(port), dict):
+            break
+        if about.stamp() != STAMP and not updates.installing():  # in place, and nothing is opening it
+            time.sleep(5)
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]], close_fds=True)
+            return
+        time.sleep(1)
+    else:
+        say(f"{about.NAME} is still being updated. Try again in a minute.", bad=True)
+        return
+    if not no_browser:
+        webbrowser.open(f"http://127.0.0.1:{port}")
+
+
 def practice_names():
     """Windows shares these between every copy on an account, so practice uses names of its own."""
     mailer.CRED_TARGET += " (practice)"
@@ -885,8 +943,16 @@ def main():
         if args.remove:
             remove()
         return
+    usual = not (args.send_report or args.demo or args.new_user)
+    if usual and updates.installing():
+        wait_for_update(args.port, args.no_browser)
+        return
+    if usual:
+        updates.tidy()
     if not args.send_report:
         make_way(args.port, args.no_browser)
+    if usual and updates.at_start(CONFIG["db"], args.no_browser):
+        return  # the installer puts the new version in and opens it
     if args.demo:
         shutil.rmtree(Path(CONFIG["db"]).parent, ignore_errors=True)
         demo.build(CONFIG["db"])
@@ -929,6 +995,7 @@ def main():
     stop = threading.Event()
     if not (args.demo or args.new_user):
         threading.Thread(target=backups.keep_going, args=(CONFIG["db"], stop), daemon=True).start()
+        threading.Thread(target=updates.keep_going, args=(CONFIG["db"], stop), daemon=True).start()
     try:
         SERVER.serve_forever()
     except KeyboardInterrupt:
@@ -938,6 +1005,8 @@ def main():
         stop.set()
         if not (args.demo or args.new_user):
             backups.run(CONFIG["db"])  # what changed since the last one
+        if updates.state["on_exit"]:
+            updates.run_installer(*updates.state["on_exit"])
 
 
 if __name__ == "__main__":

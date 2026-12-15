@@ -4,7 +4,8 @@ import os
 from pathlib import Path
 
 NAME = "Wealthwright"
-VERSION = "0.9.2"
+VERSION = "0.9.3"
+REPO = "bradyprice/wealthwright"  # where new versions come from
 HERE = Path(__file__).resolve().parent
 INSTALLED = (HERE / "installed.txt").exists()  # put there by the Windows installer
 

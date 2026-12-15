@@ -22,6 +22,8 @@ WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
 CloseApplications=no
+; Wealthwright starts its own installer to update itself; never two at once.
+SetupMutex=WealthwrightSetup
 
 [Tasks]
 Name: desktop; Description: "Put a shortcut on the desktop"
@@ -45,6 +47,9 @@ Name: "{autodesktop}\Wealthwright"; Filename: "{app}\python\pythonw.exe"; Parame
 
 [Run]
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\app.py"""; WorkingDir: "{app}"; Description: "Open Wealthwright"; Flags: postinstall nowait skipifsilent
+; Started by Wealthwright to update itself (updates.py): /UPDATE=1 opens it again with no new tab, 2 with one, 0 not at all.
+Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\app.py"" --no-browser"; WorkingDir: "{app}"; Flags: nowait; Check: UpdateOpens('1')
+Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\app.py"""; WorkingDir: "{app}"; Flags: nowait; Check: UpdateOpens('2')
 
 [UninstallRun]
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\app.py"" --remove"; WorkingDir: "{app}"; RunOnceId: "Remove"
@@ -54,12 +59,20 @@ Type: filesandordirs; Name: "{app}\__pycache__"
 Type: filesandordirs; Name: "{app}\python"
 
 [Code]
+function UpdateOpens(How: String): Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|none}') = How;
+end;
+
 // Close the running copy first, so an update can replace its files.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
 begin
   Result := '';
+  // Started by Wealthwright itself: give it a moment to finish closing.
+  if ExpandConstant('{param:UPDATE|none}') <> 'none' then
+    Sleep(3000);
   if FileExists(ExpandConstant('{app}\python\pythonw.exe')) then
     Exec(ExpandConstant('{app}\python\pythonw.exe'), '"' + ExpandConstant('{app}\app.py') + '" --quit', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code);
 end;

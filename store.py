@@ -2009,7 +2009,9 @@ SETTING_KEYS = ("report_to", "watch_enabled", "watch_folder",
                 "simplefin_on", "simplefin_last", "simplefin_note", "simplefin_calls",
                 # Set by mailer.py, not by the page directly.
                 "report_from", "mail_method", "report_last_sent", "auto_send", "auto_send_day", "auto_send_last_run", "auto_from",
-                "progress_days", "progress_last_sent")
+                "progress_days", "progress_last_sent",
+                # updates.py
+                "update_check", "update_auto", "update_checked", "update_latest")
 
 
 def get_settings(conn):

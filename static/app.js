@@ -241,18 +241,44 @@ async function refreshMeta() {
   state.stamp = b.stamp;
   Object.assign(state, { accounts: b.accounts, categories: b.categories, accountTypes: b.account_types,
     today: b.today, dbPath: b.db_path, backupDir: b.backup_dir, backupProblem: b.backup_problem, returnsPending: b.returns,
-    suggestions: b.suggestions, household: b.household, demo: b.demo, practice: b.practice, setupDone: b.setup_done });
+    suggestions: b.suggestions, household: b.household, demo: b.demo, practice: b.practice, setupDone: b.setup_done, update: b.update });
   paintReturnsBadge();
   paintSuggestionsBadge();
   $('#side-foot').replaceChildren(...[b.household && h('div', {}, b.household), b.demo && h('div', { class: 'badge warn' }, 'Demo: made-up data'),
     b.practice && h('div', { class: 'badge warn' }, 'Practice: starts over each time'),
-    h('div', {}, `Version ${b.version} · `, btn('Quit', quitApp, 'link'))].filter(Boolean));
+    h('div', {}, `Version ${b.version} · `, btn('Quit', quitApp, 'link')), updateLine(b.update)].filter(Boolean));
+}
+
+/** A newer version, in the sidebar: one click to install it, or a link for a copy run from the source code. */
+function updateLine(u) {
+  if (!u || !u.version) return null;
+  if (!u.can_install) return h('div', { class: 'badge ok' }, `Version ${u.version} is out · `, h('a', { href: u.page, target: '_blank', rel: 'noopener' }, 'Get it'));
+  return h('div', { class: 'badge ok' }, `Version ${u.version} is out · `, btn('Update now', updateNow, 'link'));
+}
+
+async function updateNow() {
+  toast('Getting the new version ready…');
+  let r;
+  try { r = await api('POST', '/api/updates/install', {}); } catch (e) { return fail(e); }
+  const note = h('p', { class: 'muted' }, 'Your data stays as it is. This page comes back by itself in a minute or so.');
+  document.body.replaceChildren(h('main', { style: 'max-width:420px; margin:18vh auto; text-align:center; padding:0 20px' },
+    h('h1', {}, `Updating to version ${r.version}`), note));
+  for (const end = Date.now() + 240000; Date.now() < end;) {
+    await new Promise((ok) => setTimeout(ok, 2000));
+    try {
+      const v = await (await fetch('/api/version')).json();
+      if (v.stamp && v.stamp !== state.stamp) { location.reload(); return; }
+    } catch { /* still being put in */ }
+  }
+  note.textContent = 'It’s taking longer than expected. Open Wealthwright from the Start menu.';
 }
 
 async function quitApp() {
-  try { await api('POST', '/api/quit'); } catch (e) { return fail(e); }
+  let r;
+  try { r = await api('POST', '/api/quit', { page: true }); } catch (e) { return fail(e); }
   document.body.replaceChildren(h('main', { style: 'max-width:420px; margin:18vh auto; text-align:center; padding:0 20px' },
-    h('h1', {}, 'Wealthwright is closed'), h('p', { class: 'muted' }, 'Your data is saved. You can close this tab, and start Wealthwright again whenever you like.')));
+    h('h1', {}, 'Wealthwright is closed'), h('p', { class: 'muted' }, 'Your data is saved. You can close this tab, and start Wealthwright again whenever you like.'),
+    r.updating && h('p', { class: 'muted' }, `Version ${r.updating} is being installed now, so it’s ready next time.`)));
 }
 
 async function render() {
@@ -2793,7 +2819,41 @@ async function renderSettings(params) {
       h('p', { style: 'margin-top:0' }, 'Database file: ', h('code', {}, state.dbPath)),
       backupsEl(params && params.get && params.get('show') === 'backups'),
       h('div', { class: 'toolbar' }, h('a', { class: 'btn', href: '/api/export/transactions.csv' }, 'Export all transactions (CSV)'),
-        h('a', { class: 'btn', href: '#/setup' }, 'Open the setup guide'), field('Theme', themeSel))));
+        h('a', { class: 'btn', href: '#/setup' }, 'Open the setup guide'), field('Theme', themeSel))),
+    h('h3', {}, 'Updates'),
+    updatesCard());
+}
+
+/** Rules & categories → Updates: what's newest, and the two switches. */
+function updatesCard() {
+  const card = h('div', { class: 'card' });
+  if (state.demo || state.practice) return h('div', { class: 'card muted' }, 'This copy doesn’t look for new versions.');
+  const paint = (u) => {
+    const look = h('input', { type: 'checkbox', checked: u.check });
+    const auto = h('input', { type: 'checkbox', checked: u.auto, disabled: !u.check });
+    const save = async () => {
+      try { paint(await api('PUT', '/api/updates', { check: look.checked, auto: auto.checked })); } catch (e) { fail(e); }
+    };
+    look.onchange = save;
+    auto.onchange = save;
+    const when = u.checked ? `Last looked ${new Date(u.checked * 1000).toLocaleString()}.` : 'It hasn’t looked yet.';
+    card.replaceChildren(
+      h('p', { style: 'margin-top:0' }, u.version
+        ? [`Version ${u.version} is out (you have ${u.current}). `, u.can_install ? btn('Update now', updateNow, 'link')
+          : h('a', { href: u.page, target: '_blank', rel: 'noopener' }, 'Get it')]
+        : `You have the newest version, ${u.current}. ${when}`),
+      u.problem && h('p', { class: 'alert' }, u.problem),
+      h('div', {}, h('label', { class: 'check' }, look, 'Look for new versions once a day')),
+      u.can_install && h('div', { style: 'margin-top:6px' }, h('label', { class: 'check' }, auto, 'Install them by themselves when you quit or open Wealthwright')),
+      h('p', { class: 'muted small' }, 'Looking asks GitHub, where Wealthwright is published, for the newest version number. GitHub sees your IP address, never anything about your money. Installers are checked against what GitHub lists for them before they run.',
+        u.can_install ? '' : ' This copy runs from the source code, so get new versions yourself.'),
+      h('div', { class: 'toolbar' }, btn('Look now', async (e) => {
+        e.target.disabled = true;
+        try { paint(await api('POST', '/api/updates/look', {})); await refreshMeta(); } catch (err) { fail(err); e.target.disabled = false; }
+      })));
+  };
+  api('GET', '/api/updates').then(paint, fail);
+  return card;
 }
 
 function subCategoryModal(parent) {

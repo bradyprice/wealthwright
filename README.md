@@ -8,11 +8,16 @@ Your money, on your own computer: net worth, spending, budgets, trends, and a mo
 
 **Windows 10 or 11:** run `Wealthwright-Setup-X.Y.Z.exe` from this project's Releases page. It includes everything it needs and never asks for an administrator. Windows may say "Windows protected your PC", because the installer isn't signed yet: click **More info → Run anyway**. Then open **Wealthwright** from the Start menu. It opens in your browser; click **Quit** in its bottom left corner when you're done.
 
-To update, run the newer installer. Your data is in `%LOCALAPPDATA%\Wealthwright`, and updating or uninstalling never touches it.
+**Updates come by themselves.** Once a day Wealthwright looks for a new version. When there is one, it downloads it in the background and installs it the next time you quit or open Wealthwright, or right away if you click **Update now** in the bottom left corner. Turn either part off under **Rules & categories → Updates**. Version 0.9.2 and earlier don't do this: run the newer installer once yourself. Your data is in `%LOCALAPPDATA%\Wealthwright`, and updating or uninstalling never touches it.
 
 **Want a look first?** Open **Wealthwright demo** from the Start menu.
 
 **From the source code:** with Python 3.10 or newer, double-click **Start Wealthwright.cmd** or run `python app.py`. There's nothing else to install. Data then lives in the `data` folder next to the app. It's made for Windows. It may run on a Mac or Linux, but that's untested, and emailing the report and SimpleFIN need Windows.
+
+### Current limits
+
+- **Windows only.** There's no Mac version yet. One is planned for later.
+- **The installer isn't signed.** That's why Windows warns you before running it. Signing is planned for later too. Until then, only run an installer you got from this project's Releases page; each release lists its SHA-256 so you can check the file.
 
 ### Where your data lives
 
@@ -40,6 +45,7 @@ Your data stays put unless you turn something on. There are no analytics, and no
 | The emailed report | If you connect Gmail | The report, from your Gmail to the people you choose |
 | SimpleFIN | If you pay for it and connect it | Your access key, to fetch your transactions |
 | An AI app | If you copy something into one or turn on the connector | What you copy, or what the access level you choose allows |
+| Looking for new versions | Once a day while it's open, unless you turn it off | A question to GitHub, where Wealthwright is published, for the newest version number; then the installer, if there's a newer one. GitHub sees your IP address, never anything about your money. |
 
 ## First-time setup (about 20 minutes)
 
@@ -268,6 +274,7 @@ Menu names change from time to time. If a CSV isn't recognized, Wealthwright sho
 | `docs/AI_GUIDE.md` | What an AI is told when you ask it for a card or a bank layout |
 | `static/` | The web page |
 | `backups.py` | Daily copies, copies before updates, and the second folder |
+| `updates.py` | Looking for new versions, and installing them |
 | `about.py` | Name, version, and where the data goes |
 | `packaging/` | The Windows installer |
 | `data/finance.db` | Your data, when run from source (created on first run; ignored by git) |
