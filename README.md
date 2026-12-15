@@ -8,7 +8,7 @@ Your money, on your own computer: net worth, spending, budgets, trends, and a mo
 
 **Windows 10 or 11:** run `Wealthwright-Setup-X.Y.Z.exe` from this project's Releases page. It includes everything it needs and never asks for an administrator. Windows may say "Windows protected your PC", because the installer isn't signed yet: click **More info → Run anyway**. Then open **Wealthwright** from the Start menu. It opens in your browser; click **Quit** in its bottom left corner when you're done.
 
-**Updates come by themselves.** Once a day Wealthwright looks for a new version. When there is one, it downloads it in the background and installs it the next time you quit or open Wealthwright, or right away if you click **Update now** in the bottom left corner. Turn either part off under **Rules & categories → Updates**. Version 0.9.2 and earlier don't do this: run the newer installer once yourself. Your data is in `%LOCALAPPDATA%\Wealthwright`, and updating or uninstalling never touches it.
+**Updates come by themselves.** Once a day Wealthwright looks for a new version. When there is one, it downloads it in the background and installs it the next time you quit or open Wealthwright, or right away if you click **Update now** in the bottom left corner. Afterwards, a window shows what's new. Turn either part off under **Rules & categories → Updates**. Version 0.9.2 and earlier don't do this: run the newer installer once yourself. Your data is in `%LOCALAPPDATA%\Wealthwright`, and updating or uninstalling never touches it.
 
 **Want a look first?** Open **Wealthwright demo** from the Start menu.
 

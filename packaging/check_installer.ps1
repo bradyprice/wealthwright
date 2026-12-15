@@ -25,6 +25,7 @@ $v = Wait-Version
 "Running: $($v.app) $($v.version)"
 Invoke-RestMethod http://127.0.0.1:8765/api/accounts -Method Post -ContentType application/json -Body '{"name":"Test checking","type":"checking","balance":12345}' | Out-Null
 if (-not (Test-Path $data)) { throw 'The data is not where it should be.' }
+if (-not (Invoke-RestMethod http://127.0.0.1:8765/api/whatsnew?all=1).sections) { throw 'What''s new has nothing to show.' }
 
 $hello = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | & "$app\python\python.exe" "$app\mcp_server.py" --db $data
 if ("$hello" -notmatch 'Wealthwright') { throw "The AI connector didn't answer: $hello" }

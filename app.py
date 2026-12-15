@@ -141,6 +141,19 @@ def quit_app(conn, q, body):
     return out
 
 
+@route("GET", r"/api/whatsnew")
+def whats_new(conn, q, body):
+    if CONFIG["demo"] or CONFIG["practice"]:
+        return {"version": about.VERSION, "sections": []}
+    return {"version": about.VERSION, "sections": updates.whats_new(conn, everything=bool(q.get("all")))}
+
+
+@route("POST", r"/api/whatsnew/seen")
+def whats_new_seen(conn, q, body):
+    store.save_settings(conn, {"seen_version": about.VERSION})
+    return {"ok": True}
+
+
 @route("GET", r"/api/updates")
 def get_updates(conn, q, body):
     return updates.status(conn)
@@ -976,6 +989,8 @@ def main():
     else:
         open_data()
     conn = store.connect(CONFIG["db"])
+    if not (args.demo or args.new_user):
+        updates.note_version(conn)
     try:  # keep the scheduled task pointed at this copy of the app and this database
         if store.get_settings(conn).get("auto_send") == "1":
             mailer.schedule(CONFIG["db"])

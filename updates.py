@@ -228,6 +228,46 @@ def at_start(db, no_browser):
     return True
 
 
+# ---------------------------------------------------------------- what's new
+
+def changes(text=None):
+    """CHANGELOG.md, newest first: [{"version": "1.2.3", "lines": [{"item": bool, "text": str}]}]. Shipped with the app."""
+    if text is None:
+        try:
+            text = (about.HERE / "CHANGELOG.md").read_text(encoding="utf-8")
+        except OSError:
+            return []
+    out = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("## "):
+            out.append({"version": line[3:].strip(), "lines": []}) if parse(line[3:]) else out.append(None)
+        elif line and out and out[-1] is not None:
+            item = line.startswith("- ")
+            out[-1]["lines"].append({"item": item, "text": line[2:] if item else line})
+    return [s for s in out if s and s["lines"]]
+
+
+def note_version(conn):
+    """A brand-new data file has nothing to catch up on: it starts at this version."""
+    s = store.get_settings(conn)
+    if not s.get("seen_version") and s.get("setup_done") != "1":
+        store.save_settings(conn, {"seen_version": about.VERSION})
+
+
+def whats_new(conn, everything=False, text=None):
+    """What changed since the version this data was last opened with, up to this one: at most five versions. With no
+    record of that (it was last opened before this was kept), just this version. `everything`: this version's, always."""
+    s = store.get_settings(conn)
+    now = parse(about.VERSION)
+    seen = parse(s.get("seen_version") or "")
+    if everything:
+        seen = None
+    elif seen and seen >= now:
+        return []
+    return [c for c in changes(text) if (seen or now[:2] + (now[2] - 1,)) < parse(c["version"]) <= now][:5]
+
+
 def tidy():
     """Once this version runs, installers for it and older ones aren't needed."""
     try:

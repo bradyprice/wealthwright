@@ -1,9 +1,13 @@
 # What's new
 
+## 0.9.4
+
+- After an update, a window shows what's new since the version you had. See it again under **Rules & categories → Updates**.
+
 ## 0.9.3
 
 - Wealthwright now keeps itself up to date. Once a day it looks for a new version, downloads it, and installs it when you quit or next open it. Or click **Update now** in the bottom left corner. You can turn this off under **Rules & categories → Updates**.
-- From 0.9.2, run this installer once yourself; after that, updates come by themselves.
+- Coming from 0.9.2 or earlier, install this version once yourself. After that, updates come by themselves.
 
 **Current limits:** Windows only for now, and the installer isn't signed yet, so Windows warns before running it. A Mac version and signing are both planned for later.
 

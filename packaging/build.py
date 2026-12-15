@@ -99,7 +99,7 @@ def main():
         shutil.copy2(f, OUT)
     for folder in ("static", "cards", "docs"):
         shutil.copytree(ROOT / folder, OUT / folder)
-    for f in ("README.md", "LICENSE.md"):
+    for f in ("README.md", "LICENSE.md", "CHANGELOG.md"):  # CHANGELOG feeds the What's new window
         if (ROOT / f).exists():
             shutil.copy2(ROOT / f, OUT)
     (OUT / "installed.txt").write_text("This copy was installed. Its data is in %LOCALAPPDATA%\\Wealthwright, not here.\n", encoding="utf-8")

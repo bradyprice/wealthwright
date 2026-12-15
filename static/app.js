@@ -256,6 +256,32 @@ function updateLine(u) {
   return h('div', { class: 'badge ok' }, `Version ${u.version} is out · `, btn('Update now', updateNow, 'link'));
 }
 
+/** After an update: a window with what changed since the version you had. `all`: this version's, from Updates. */
+async function showWhatsNew(all = false) {
+  if (!all && (state.demo || state.practice || !state.setupDone)) return;
+  let r;
+  try { r = await api('GET', '/api/whatsnew' + (all ? '?all=1' : '')); } catch (e) { return all ? fail(e) : null; }
+  if (!r.sections.length || $('#modal').open) return;
+  if (!all) api('POST', '/api/whatsnew/seen', {}).catch(() => {});
+  const inline = (text) => text.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map((part) => (part.startsWith('**') && part.endsWith('**') && part.length > 4
+    ? h('b', {}, part.slice(2, -2)) : part.startsWith('`') && part.endsWith('`') && part.length > 2 ? h('code', {}, part.slice(1, -1)) : part));
+  const body = r.sections.map((s) => {
+    const out = r.sections.length > 1 ? [h('h3', { style: 'margin:14px 0 6px' }, `Version ${s.version}`)] : [];
+    let list = null;
+    for (const line of s.lines) {
+      if (line.item) {
+        if (!list) out.push(list = h('ul', { style: 'margin:6px 0; padding-left:20px' }));
+        list.append(h('li', { style: 'margin:4px 0' }, inline(line.text)));
+      } else {
+        list = null;
+        out.push(h('p', { class: 'muted small' }, inline(line.text)));
+      }
+    }
+    return out;
+  });
+  const close = modal(`What’s new in Wealthwright ${r.version}`, h('div', {}, body), [btn('Got it', () => close(), 'primary')]);
+}
+
 async function updateNow() {
   toast('Getting the new version ready…');
   let r;
@@ -303,6 +329,7 @@ try {
 (async () => {
   try { await refreshMeta(); } catch (e) { fail(e); }
   await render();
+  showWhatsNew();
   scanInbox(true);
   autoSync();
 })();
@@ -2847,7 +2874,7 @@ function updatesCard() {
       u.can_install && h('div', { style: 'margin-top:6px' }, h('label', { class: 'check' }, auto, 'Install them by themselves when you quit or open Wealthwright')),
       h('p', { class: 'muted small' }, 'Looking asks GitHub, where Wealthwright is published, for the newest version number. GitHub sees your IP address, never anything about your money. Installers are checked against what GitHub lists for them before they run.',
         u.can_install ? '' : ' This copy runs from the source code, so get new versions yourself.'),
-      h('div', { class: 'toolbar' }, btn('Look now', async (e) => {
+      h('div', { class: 'toolbar' }, btn('What’s new in this version', () => showWhatsNew(true)), btn('Look now', async (e) => {
         e.target.disabled = true;
         try { paint(await api('POST', '/api/updates/look', {})); await refreshMeta(); } catch (err) { fail(err); e.target.disabled = false; }
       })));

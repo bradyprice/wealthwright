@@ -153,6 +153,47 @@ check("one that was tried and didn't take isn't tried at every start", not updat
 (updates.folder() / "installing").write_text(str(time.time() - updates.STARTING - 1))
 check("and says so", "didn't install" in updates.status(c)["problem"])
 
+# what's new
+log = f"""# What's new
+
+## {NEXT}
+
+- Not out yet.
+
+## {about.VERSION}
+
+- A **new** thing.
+- Another, in `code`.
+
+**Current limits:** a note.
+
+## 0.0.2
+
+- Old news.
+
+## Not a version
+
+- Ignored.
+"""
+check("the changelog reads as versions, items and notes", [(c["version"], [l["item"] for l in c["lines"]]) for c in updates.changes(log)]
+      == [(NEXT, [True]), (about.VERSION, [True, True, False]), ("0.0.2", [True])], updates.changes(log))
+check("the real changelog has this version", updates.changes()[0]["version"] == about.VERSION)
+new = store.connect(str(tmp / "new.db")) if store.init(str(tmp / "new.db")) is None else None
+updates.note_version(new)
+check("a new data file has nothing to catch up on", updates.whats_new(new, text=log) == [] and store.get_settings(new)["seen_version"] == about.VERSION)
+store.save_settings(c, {"setup_done": "1", "seen_version": ""})
+updates.note_version(c)
+check("one in use before this was kept sees this version's news", [s["version"] for s in updates.whats_new(c, text=log)] == [about.VERSION])
+store.save_settings(c, {"seen_version": "0.0.1"})
+check("after an update it sees everything since, newest first", [s["version"] for s in updates.whats_new(c, text=log)] == [about.VERSION, "0.0.2"])
+app.whats_new_seen(c, {}, {})
+check("then not again", app.whats_new(c, {}, {})["sections"] == [] and store.get_settings(c)["seen_version"] == about.VERSION)
+check("but it can be looked at again", [s["version"] for s in app.whats_new(c, {"all": "1"}, {})["sections"]] == [about.VERSION])
+app.CONFIG["demo"] = True
+store.save_settings(c, {"seen_version": "0.0.1"})
+check("never in the demo", app.whats_new(c, {}, {})["sections"] == [])
+app.CONFIG["demo"] = False
+
 # tidying
 old = updates.folder() / f"Wealthwright-Setup-{about.VERSION}.exe"
 old.write_bytes(b"x")

@@ -2011,7 +2011,7 @@ SETTING_KEYS = ("report_to", "watch_enabled", "watch_folder",
                 "report_from", "mail_method", "report_last_sent", "auto_send", "auto_send_day", "auto_send_last_run", "auto_from",
                 "progress_days", "progress_last_sent",
                 # updates.py
-                "update_check", "update_auto", "update_checked", "update_latest")
+                "update_check", "update_auto", "update_checked", "update_latest", "seen_version")
 
 
 def get_settings(conn):
