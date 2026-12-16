@@ -161,6 +161,50 @@ def build(path):
     big = add("visa", ago(8), "Everything Depot", -18640, None, notes="Groceries, plus a birthday present")
     store.set_splits(c, big, [{"category_id": cat["Groceries"], "amount": -11240}, {"category_id": cat["Gifts"], "amount": -7400}])
 
+    # For the Recurring and Review pages: charges that come once a year, a price rise, a new subscription and a big one-off.
+    for payee, cents, days, category in (("Bright Owl Plus membership", -13900, 341, "Subscriptions"),
+                                         ("State Vehicle Registration", -18750, 352, "Auto Maintenance"),
+                                         ("Wildwood Zoo Family Pass", -16500, 300, "Entertainment"),
+                                         ("Cloudshelf Storage annual plan", -9999, 200, "Subscriptions")):
+        for k in (2, 1, 0):
+            d = today - dt.timedelta(days=days + 365 * k + k % 2)
+            if (today - d).days < 760:
+                owl = "Owl" in payee and k
+                add("checking" if "Vehicle" in payee else "visa", d.isoformat(), payee,
+                    round(cents * (0.95 if k == 2 else 0.97)) if owl else cents, category)
+    c.execute("UPDATE transactions SET amount=-1799 WHERE payee='StreamNest' AND date >= ?", (months[-3] + "-01",))
+    for m in months[-3:]:
+        add("visa", _day(m, 8), "PixelPlay Games", -999, "Subscriptions")
+    add("visa", ago(12), "Hammer & Hue Hardware", -118450, "Home & Garden")
+
+    def tag(where, name, *params):
+        store.add_tags(c, [r[0] for r in c.execute("SELECT id FROM transactions WHERE " + where, params)], [name])
+    tag("payee IN ('Cedar Community Food Bank', 'Northside Community Church')", "Tax-deductible")
+    tag("payee IN ('Lakeside Pediatrics', 'Daily Drugstore Pharmacy')", "HSA")
+    tag("notes LIKE 'Work conference%'", "Work trip")
+    tag("payee IN ('Skylark Airlines', 'Seaglass Inn', 'Coastline Car Rental') AND substr(date, 6, 2) = '07' AND category_id = ?",
+        "Summer trip", cat["Travel"])
+    tag("payee = 'Paper Crane Gifts' AND substr(date, 6, 2) = '12'", "Christmas")
+    tag("payee = 'Everything Depot' AND notes LIKE '%birthday%'", "Birthday")
+    tag("payee = 'Rosewood Nursery' OR (payee = 'Hammer & Hue Hardware' AND amount = -118450)", "Deck project")
+
+    # For statement checks: checking's and savings' last statements agree; the Visa's doesn't, because a week of
+    # it never got imported.
+    def statement(key, start, end, opening, leave_out=None):
+        flow = c.execute("SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE account_id=? AND original_date BETWEEN ? AND ?",
+                         (acct[key], start, end)).fetchone()[0]
+        if leave_out:
+            c.execute("DELETE FROM transactions WHERE account_id=? AND original_date BETWEEN ? AND ?", (acct[key],) + leave_out)
+        liability = key in ("visa", "travelcard")
+        c.execute("INSERT INTO statements(account_id, start_date, end_date, opening, closing, source) VALUES (?,?,?,?,?,?)",
+                  (acct[key], start, end, opening, opening - flow if liability else opening + flow, "typed"))
+    close = dt.date.fromisoformat(_day(months[-2], 17))
+    opened = (dt.date.fromisoformat(_day(months[-3], 17)) + dt.timedelta(days=1))
+    statement("visa", opened.isoformat(), close.isoformat(), 241873,
+              ((opened + dt.timedelta(days=12)).isoformat(), (opened + dt.timedelta(days=18)).isoformat()))
+    statement("checking", months[-2] + "-01", store._month_end(months[-2]), 734512)
+    statement("savings", months[-2] + "-01", store._month_end(months[-2]), 2961077)
+
     for key, (start, step) in BALANCES.items():
         bal = start
         for m in months[:-1]:

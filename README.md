@@ -66,6 +66,48 @@ Open **Wealthwright demo** from the Start menu (or **Start demo.cmd**, or `pytho
 5. Categorize anything left over, then check Budget.
 6. **Budget → Email report…** to send the month's report (see below).
 
+## Recurring and the forecast
+
+**Recurring** lists what repeats: bills and subscriptions, charges that come once or twice a year (a membership, a car registration), paychecks and transfers. Nothing to set up; it's worked out from your last two years of transactions each time you open it.
+
+- **Coming up in the next 30 days**, and what recurring bills cost a month and a year, with yearly ones spread out.
+- Click a row to see its last charges. A price rise shows as **Up $2.00**.
+- **Not recurring** takes something off the list (and out of the forecast); it's listed at the bottom to put back. Something missing? Open the transaction's details (⋯) and choose **Repeats…**.
+- **The forecast** starts from your checking account's latest balance and adds what's expected over the next 30, 60 or 90 days. Bills that vary, like power and water, use the same month last year; card payments use their recent average. Set **Warn me below** to the least you like to keep there; the lowest point turns red when it dips under. With more than one checking or savings account, pick which one.
+
+## Review
+
+**Review** keeps charges from the last 60 days worth a second look until you've seen them: large ones (over $500, or 3 times what's usual at that shop; change both at the top), new subscriptions, and recurring charges whose price changed. **Looks fine** moves one to Reviewed; **Move back** returns it. The sidebar shows how many are waiting. Nothing is emailed.
+
+## Tags
+
+Tags are labels that cut across categories: a trip, a project, Tax-deductible, HSA. A transaction can have several.
+
+- Add them in a transaction's details (⋯), or select several and use **Add tag** at the bottom.
+- A rule can add a tag too: "ROSEWOOD NURSERY → Home & Garden, tag Deck project".
+- Click a tag, or one of the tag buttons above the list, to see only those. **Save as CSV** saves whatever the filters show, tags and notes included.
+
+## Reports
+
+**Reports** covers any stretch of time: this year, last year, the last 12 months, or your own dates. It shows money in, spent, saved and invested, and left over (each beside the same number of days just before); a chart of where the money went; spending by category with a monthly average and its share; income; a **For taxes** list (your Giving category and tags such as Tax-deductible or HSA); and totals by tag. Every line opens its transactions. **Save as CSV** or **Print or save as PDF**.
+
+Spending here is what was actually spent, including from savings buckets, and savings categories show as Saved and invested.
+
+## Statement checks
+
+On **Accounts**, **Statement checks** compares each statement with Wealthwright's own transactions for the same days: the starting balance plus every transaction should come to the statement's ending balance. When it doesn't, it says by how much and which days look empty (a download that missed a week, say), with a link to import them.
+
+Chase, Discover and Ally statement PDFs fill this in when you import them. For any other account, click **Check a statement…** and type the dates and the two balances from the statement (for a card, what was owed). The next one starts where the last one ended.
+
+## Moving from another app
+
+On **Import**, open **Moving from another app?** and pick where your history is now for the steps. Files from **Monarch**, **YNAB** (the plan export zip, or its register CSV), **Quicken** (QIF), **Mint**, **Copilot** and **Empower** are read as they are; Simplifi and anything else work as a CSV whose columns you pick once.
+
+- Accounts are matched by name or by their last 4 digits; others become new accounts.
+- Each of the file's categories shows what it becomes here: the same name, a best guess to check, or a new category. Change any of them before importing.
+- Your rules run first. Tags and notes come along.
+- Charges already in from your own bank files are skipped, so overlapping history is fine. Undo the whole import from **Recent imports** if it isn't right.
+
 ## Automatic import
 
 Once you turn it on (in the setup guide, or on Import), Wealthwright watches your Downloads folder whenever it's open. It looks when the app starts and again every time you switch back to its tab, so the usual flow is: download in another tab, come back, done. A pop-up says what came in.
@@ -262,7 +304,8 @@ Menu names change from time to time. If a CSV isn't recognized, Wealthwright sho
 |---|---|
 | `app.py` | Local web server (Python standard library only) |
 | `store.py` | Database, categories, rules, import, reports |
-| `importers.py` | OFX/QFX and bank CSV parsers |
+| `importers.py` | OFX/QFX, QIF, bank CSV and statement PDF parsers, and other apps' exports |
+| `insights.py` | Recurring charges, the forecast, Review, Reports and statement checks |
 | `report.py` | Monthly report (email-safe HTML and the .eml draft) |
 | `inbox.py` | Automatic import from the watched folder |
 | `mailer.py` | Sending the report through Gmail, and the monthly automatic send |

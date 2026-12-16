@@ -36,6 +36,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 import about
 import addons
 import assistant
+import insights
 import backups
 import demo
 import inbox
@@ -93,6 +94,7 @@ def bootstrap(conn, q, body):
             "account_types": store.ACCOUNT_TYPES, "db_path": "Demo data" if CONFIG["demo"] else CONFIG["db"],
             "backup_dir": "None in the demo" if CONFIG["demo"] else str(backups.folder(CONFIG["db"])), "backup_problem": backups.problem,
             "today": store.today(), "returns": len(store.find_returns(conn)), "suggestions": assistant.count(conn),
+            "review": insights.review(conn)["open"],
             "household": store.get_settings(conn).get("household") or "", "demo": CONFIG["demo"], "practice": CONFIG["practice"],
             "update": None if CONFIG["demo"] or CONFIG["practice"] else updates.status(conn),
             "setup_done": store.get_settings(conn).get("setup_done") == "1", "version": about.VERSION, "stamp": STAMP}
@@ -267,8 +269,82 @@ def create_transaction(conn, q, body):
 
 @route("POST", r"/api/transactions/bulk")
 def bulk(conn, q, body):
-    fields = {k: body[k] for k in ("category_id", "hidden") if k in body}
+    fields = {k: body[k] for k in ("category_id", "hidden", "add_tag", "remove_tag") if k in body}
     return {"updated": store.bulk_update(conn, body.get("ids") or [], fields)}
+
+
+@route("GET", r"/api/tags")
+def get_tags(conn, q, body):
+    return {"tags": store.tag_list(conn)}
+
+
+# recurring, the forecast and the Review page (insights.py)
+@route("GET", r"/api/recurring")
+def get_recurring(conn, q, body):
+    return insights.find(conn) | {"forecast": insights.forecast(conn, q.get("account_id"), int(q.get("days") or 90))}
+
+
+@route("PUT", r"/api/recurring")
+def put_recurring(conn, q, body):
+    insights.mark(conn, str(body.get("key") or ""), body.get("status"), body.get("cadence"))
+    return {"ok": True}
+
+
+@route("POST", r"/api/transactions/(\d+)/recurring")
+def repeats(conn, q, body, tid):
+    return {"key": insights.mark_transaction(conn, int(tid), body.get("cadence"))}
+
+
+@route("PUT", r"/api/forecast")
+def put_forecast(conn, q, body):
+    if "account_id" in body:
+        store.save_settings(conn, {"forecast_account": str(int(body["account_id"] or 0) or "")})
+    if "floor" in body:
+        store.save_settings(conn, {"forecast_floor": str(int(body["floor"] or 0))})
+    return {"ok": True}
+
+
+@route("GET", r"/api/review")
+def get_review(conn, q, body):
+    return insights.review(conn)
+
+
+@route("PUT", r"/api/review")
+def put_review(conn, q, body):
+    if body.get("item"):
+        insights.set_seen(conn, str(body["item"]), body.get("seen", True))
+    insights.save_review_settings(conn, body)
+    return insights.review(conn)
+
+
+@route("GET", r"/api/reports")
+def get_report(conn, q, body):
+    return insights.period_report(conn, q.get("start"), q.get("end"))
+
+
+@route("GET", r"/api/reports\.csv")
+def report_csv(conn, q, body):
+    r = insights.period_report(conn, q.get("start"), q.get("end"))
+    return Raw(insights.report_csv(conn, r["start"], r["end"]).encode("utf-8-sig"), "text/csv; charset=utf-8",
+               f"wealthwright-report-{r['start']}-to-{r['end']}.csv")
+
+
+@route("GET", r"/api/statements")
+def get_statements(conn, q, body):
+    if q.get("account_id"):
+        return {"statements": insights.statements_for(conn, int(q["account_id"]))}
+    return {"accounts": insights.statement_checks(conn)}
+
+
+@route("POST", r"/api/statements")
+def post_statement(conn, q, body):
+    return insights.save_statement(conn, body)
+
+
+@route("DELETE", r"/api/statements/(\d+)")
+def del_statement(conn, q, body, sid):
+    insights.delete_statement(conn, int(sid))
+    return {"ok": True}
 
 
 @route("GET", r"/api/transactions/(\d+)/transfer-match")
@@ -387,6 +463,8 @@ def _save_and_apply(conn, body, rule_id=None):
     rid = store.save_rule(conn, body, rule_id)
     mode = body.get("apply")
     applied = store.apply_rules(conn, rid, overwrite=(mode == "all")) if mode in ("uncategorized", "all") else 0
+    if mode in ("uncategorized", "all"):
+        store.tag_rule_matches(conn, rid)
     # Matches the rule would change but left alone because they already have a category: worth saying so.
     skipped = store.apply_rules(conn, rid, overwrite=True, dry_run=True) if mode == "uncategorized" else 0
     return {"id": rid, "applied": applied, "skipped": skipped}
@@ -690,7 +768,7 @@ def report_eml(conn, q, body):
 
 @route("GET", r"/api/export/transactions.csv")
 def export(conn, q, body):
-    return Raw(store.export_csv(conn).encode("utf-8-sig"), "text/csv; charset=utf-8",
+    return Raw(store.export_csv(conn, q).encode("utf-8-sig"), "text/csv; charset=utf-8",
                f"wealthwright-transactions-{store.today()}.csv")
 
 

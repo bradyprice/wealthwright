@@ -1,5 +1,16 @@
 # What's new
 
+## 0.10.0
+
+- **Recurring**, a new page: bills, subscriptions, yearly charges (a membership, a registration), paychecks and transfers, found from your transactions with nothing to set up. It shows what's coming up, what recurring bills cost a month and a year, and a chart of where your checking balance is heading over the next 30, 60 or 90 days. Something it missed? Open the transaction's details and choose **Repeats…**.
+- **Review**, a new page: large charges, new subscriptions and price changes from the last 60 days, kept until you've looked at them. You choose what counts as large. Nothing is emailed.
+- **Tags** on transactions, for things that cut across categories: a trip, a project, tax-deductible, HSA. Add them in a transaction's details, to many at once, or with a rule. Filter Transactions by tag, and save what you see as a CSV.
+- **Reports**, a new page: any stretch of dates, with money in, spent, saved and left over, a chart of where the money went, spending by category beside the period before, a list for taxes, and totals by tag. Save it as a CSV or print it.
+- **Statement checks** on Accounts: Wealthwright checks each statement's balance against its own transactions, so a missed download shows up, with the days that are probably missing. Statement PDFs fill this in by themselves; for other accounts, type the two balances in.
+- **Moving from another app**: on Import, files from Monarch, YNAB, Quicken (QIF), Mint, Copilot and Empower are read as they are, with their accounts, categories, tags and notes. You check how their categories match yours before anything is saved, and charges you already have are skipped.
+
+**Current limits:** Windows only for now, and the installer isn't signed yet, so Windows warns before running it. A Mac version and signing are both planned for later.
+
 ## 0.9.4
 
 - After an update, a window shows what's new since the version you had. See it again under **Rules & categories → Updates**.

@@ -200,6 +200,43 @@ CREATE TABLE IF NOT EXISTS simplefin_held (
   txn_id TEXT NOT NULL,
   PRIMARY KEY (sf_account, txn_id)
 );
+-- Labels that cut across categories (a trip, a project, tax-deductible). A transaction can have several.
+CREATE TABLE IF NOT EXISTS tags (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
+CREATE TABLE IF NOT EXISTS transaction_tags (
+  transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+  tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  PRIMARY KEY (transaction_id, tag_id)
+);
+CREATE INDEX IF NOT EXISTS ix_txn_tags_tag ON transaction_tags(tag_id);
+-- What you said about a recurring charge (see insights.py): 'not' = not recurring; 'yes' = keep tracking it,
+-- with `cadence` when you said how often it repeats yourself. key = account id : payee words : in/out.
+CREATE TABLE IF NOT EXISTS recurring_marks (
+  key TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  cadence TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+-- Items on the Review page you've looked at (L<transaction id>, N<recurring key>, C<recurring key>@<date>).
+CREATE TABLE IF NOT EXISTS review_seen (
+  item TEXT PRIMARY KEY,
+  reviewed_at TEXT DEFAULT (datetime('now','localtime'))
+);
+-- Statement balances, typed in or read from a statement PDF, to check the account's transactions against.
+-- For a card or loan, the balances are what's owed (positive).
+CREATE TABLE IF NOT EXISTS statements (
+  id INTEGER PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  opening INTEGER NOT NULL,
+  closing INTEGER NOT NULL,
+  source TEXT NOT NULL DEFAULT 'typed',  -- typed, or the import format it came from
+  created_at TEXT DEFAULT (datetime('now','localtime')),
+  UNIQUE(account_id, end_date)
+);
 -- One row per categorised piece of money that counts in reports: a split line, or the whole
 -- transaction when it isn't split. Hidden transactions are left out.
 CREATE VIEW IF NOT EXISTS lines AS
@@ -278,6 +315,7 @@ MIGRATIONS = [("accounts", "download_url", "TEXT"), ("rules", "amount_min", "INT
               ("categories", "fund_balance", "INTEGER"), ("categories", "fund_as_of", "TEXT"),
               ("categories", "fund_drained", "TEXT"), ("checklist_items", "parent_id", "INTEGER"),
               ("splits", "hidden", "INTEGER NOT NULL DEFAULT 0"), ("returns_dismissed", "reviewed_at", "TEXT"),
+              ("rules", "tag", "TEXT"),
               ("categories", "savings", "INTEGER NOT NULL DEFAULT 0")]
 
 
@@ -909,16 +947,17 @@ def save_rule(conn, data, rule_id=None):
     if lo is not None and hi is not None and lo > hi:
         lo, hi = hi, lo
     uncat = int(bool(data.get("uncategorize")))
+    tag = _tag_name(data.get("tag"))
     vals = (text, data.get("account_id") or None, None if uncat else data.get("category_id") or None,
-            (data.get("rename_to") or "").strip() or None, int(bool(data.get("hide"))), lo, hi, uncat)
-    if not vals[2] and not vals[3] and not vals[4] and not uncat:
-        raise UserError("A rule needs to set a category, rename the payee, or hide the transaction.")
+            (data.get("rename_to") or "").strip() or None, int(bool(data.get("hide"))), lo, hi, uncat, tag)
+    if not vals[2] and not vals[3] and not vals[4] and not uncat and not tag:
+        raise UserError("A rule needs to set a category, rename the payee, add a tag, or hide the transaction.")
     if rule_id:
         conn.execute("UPDATE rules SET match_text=?, account_id=?, category_id=?, rename_to=?, hide=?, "
-                     "amount_min=?, amount_max=?, uncategorize=? WHERE id=?", vals + (rule_id,))
+                     "amount_min=?, amount_max=?, uncategorize=?, tag=? WHERE id=?", vals + (rule_id,))
     else:
         rule_id = conn.execute("INSERT INTO rules(match_text, account_id, category_id, rename_to, hide, amount_min, amount_max, "
-                               "uncategorize) VALUES (?,?,?,?,?,?,?,?)", vals).lastrowid
+                               "uncategorize, tag) VALUES (?,?,?,?,?,?,?,?,?)", vals).lastrowid
     conn.commit()
     return rule_id
 
@@ -1066,6 +1105,19 @@ def apply_rules(conn, rule_id=None, overwrite=False, dry_run=False):
     return changed
 
 
+def tag_rule_matches(conn, rule_id):
+    """Give a rule's tag to every past transaction the rule matches (where it's the rule that wins). Returns how
+    many got it."""
+    r = conn.execute("SELECT tag FROM rules WHERE id=?", (rule_id,)).fetchone()
+    if not r or not r["tag"]:
+        return 0
+    cz = Categorizer(conn)
+    ids = [t["id"] for t in conn.execute("SELECT id, original_description, payee, account_id, amount FROM transactions")
+           if (m := cz.rule_for((t["original_description"] or "") + " " + t["payee"], t["account_id"], t["amount"]))
+           and m["id"] == rule_id]
+    return add_tags(conn, ids, [r["tag"]])
+
+
 def rule_preview(conn, text, account_id=None, amount_min=None, amount_max=None):
     """What a rule would match among past transactions, shown while you type it."""
     terms = _terms(text)
@@ -1087,6 +1139,54 @@ def rule_preview(conn, text, account_id=None, amount_min=None, amount_max=None):
     return {"count": len(hits), "uncategorized": sum(1 for h in hits if not h["category_id"]),
             "examples": examples, "categories": [{"name": n, "count": c} for n, c in cats],
             "ignored": [t for t in _split_terms(text) if _too_short(t)]}
+
+
+# ---------------------------------------------------------------- tags
+
+def _tag_name(name):
+    """'  deck   project ' -> 'deck project'; '' -> None. Commas would split a tag in a CSV, so they become spaces."""
+    name = re.sub(r"\s+", " ", (name or "").replace(",", " ")).strip()[:40]
+    return name or None
+
+
+def _tag_id(conn, name):
+    row = conn.execute("SELECT id FROM tags WHERE name = ? COLLATE NOCASE", (name,)).fetchone()
+    return row["id"] if row else conn.execute("INSERT INTO tags(name) VALUES (?)", (name,)).lastrowid
+
+
+def _tidy_tags(conn):
+    conn.execute("DELETE FROM tags WHERE NOT EXISTS (SELECT 1 FROM transaction_tags tt WHERE tt.tag_id = tags.id)")
+
+
+def tag_list(conn):
+    """Every tag in use, most used first."""
+    return rows(conn.execute("""SELECT g.name, COUNT(*) AS count FROM tags g JOIN transaction_tags tt ON tt.tag_id = g.id
+                                GROUP BY g.id ORDER BY COUNT(*) DESC, g.name COLLATE NOCASE"""))
+
+
+def set_tags(conn, txn_id, names):
+    """Replace a transaction's tags."""
+    conn.execute("DELETE FROM transaction_tags WHERE transaction_id=?", (txn_id,))
+    for name in dict.fromkeys(filter(None, map(_tag_name, names or []))):
+        conn.execute("INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id) VALUES (?,?)", (txn_id, _tag_id(conn, name)))
+    _tidy_tags(conn)
+
+
+def add_tags(conn, ids, names, remove=False):
+    """Add (or remove) tags on many transactions. Returns how many transactions changed."""
+    changed = set()
+    for name in filter(None, map(_tag_name, names or [])):
+        tid = _tag_id(conn, name)
+        for i in ids:
+            if remove:
+                n = conn.execute("DELETE FROM transaction_tags WHERE transaction_id=? AND tag_id=?", (int(i), tid)).rowcount
+            else:
+                n = conn.execute("INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id) VALUES (?,?)", (int(i), tid)).rowcount
+            if n:
+                changed.add(int(i))
+    _tidy_tags(conn)
+    conn.commit()
+    return len(changed)
 
 
 # ---------------------------------------------------------------- transactions
@@ -1114,6 +1214,9 @@ def _txn_filters(conn, q):
         where.append("t.import_id = ?"); params.append(int(q["import_id"]))
     if q.get("hidden") in ("0", "1"):
         where.append("t.hidden = ?"); params.append(int(q["hidden"]))
+    for tag in _id_list(q.get("tag")):  # several tags: transactions with all of them
+        where.append("""EXISTS (SELECT 1 FROM transaction_tags tt JOIN tags g ON g.id = tt.tag_id
+                                WHERE tt.transaction_id = t.id AND g.name = ? COLLATE NOCASE)"""); params.append(tag)
     tree = None
     for key, keep in (("category_id", True), ("category_not", False)):
         picked = _id_list(q.get(key))
@@ -1147,8 +1250,10 @@ def _txn_filters(conn, q):
     text = (q.get("q") or "").strip()
     if text:
         cents = importers.parse_amount(text)
-        clause = "(t.payee LIKE ? OR t.original_description LIKE ? OR t.notes LIKE ?"
-        params += [f"%{text}%"] * 3
+        clause = """(t.payee LIKE ? OR t.original_description LIKE ? OR t.notes LIKE ?
+                    OR EXISTS (SELECT 1 FROM transaction_tags tt JOIN tags g ON g.id = tt.tag_id
+                               WHERE tt.transaction_id = t.id AND g.name LIKE ?)"""
+        params += [f"%{text}%"] * 4
         if cents is not None and re.fullmatch(r"[-$\d.,\s]+", text):
             clause += " OR abs(t.amount) = ?"; params.append(abs(cents))
         where.append(clause + ")")
@@ -1162,8 +1267,13 @@ def _attach(conn, txns):
     splits = defaultdict(list)
     for s in conn.execute(f"SELECT * FROM splits WHERE transaction_id IN ({','.join('?' * len(ids))}) ORDER BY id", ids):
         splits[s["transaction_id"]].append(dict(s))
+    tags = defaultdict(list)
+    for g in conn.execute(f"""SELECT tt.transaction_id, g.name FROM transaction_tags tt JOIN tags g ON g.id = tt.tag_id
+                               WHERE tt.transaction_id IN ({','.join('?' * len(ids))}) ORDER BY g.name COLLATE NOCASE""", ids):
+        tags[g["transaction_id"]].append(g["name"])
     for t in txns:
         t["splits"] = splits.get(t["id"], [])
+        t["tags"] = tags.get(t["id"], [])
     return txns
 
 
@@ -1213,6 +1323,8 @@ def create_transaction(conn, data):
                        (account_id, date, date, payee, payee, amount, data.get("category_id") or None,
                         data.get("notes") or None, int(bool(data.get("hidden"))),
                         dedupe_key(date, amount, payee))).lastrowid
+    if data.get("tags"):
+        set_tags(conn, tid, data["tags"])
     conn.commit()
     return get_transaction(conn, tid)
 
@@ -1241,7 +1353,9 @@ def update_transaction(conn, txn_id, data):
         sets.append("amount=?"); params.append(int(data["amount"]))
     if sets:
         conn.execute(f"UPDATE transactions SET {', '.join(sets)} WHERE id=?", params + [txn_id])
-        conn.commit()
+    if "tags" in data:
+        set_tags(conn, txn_id, data["tags"] or [])
+    conn.commit()
     return get_transaction(conn, txn_id)
 
 
@@ -1277,6 +1391,10 @@ def bulk_update(conn, ids, data):
     if "hidden" in data:
         n = conn.execute(f"UPDATE transactions SET hidden=? WHERE id IN ({ph})",
                          [int(bool(data["hidden"]))] + ids).rowcount
+    if data.get("add_tag"):
+        n = add_tags(conn, ids, [data["add_tag"]])
+    if data.get("remove_tag"):
+        n = add_tags(conn, ids, [data["remove_tag"]], remove=True)
     conn.commit()
     return n
 
@@ -1521,6 +1639,54 @@ def _guess_category_kind(name):
     return "expense"
 
 
+# Other apps' category names -> the starter category they most likely mean. First match wins, so specific
+# phrases sit above the words inside them ("interest charge" before "interest", "gas & electric" before "gas").
+APP_CATEGORY_GUESSES = [
+    (("credit card payment", "transfer"), "Transfer"),
+    (("paycheck", "salary", "payroll", "wages"), "Paycheck"),
+    (("interest charge", "finance charge", "bank fee", "service fee", "atm fee", "fees"), "Fees & Interest"),
+    (("interest", "dividend"), "Interest & Dividends"),
+    (("mortgage", "rent"), "Rent / Mortgage"),
+    (("gas & electric", "electric", "water", "utilit", "trash"), "Utilities"),
+    (("internet", "phone", "cable", "mobile"), "Phone & Internet"),
+    (("grocer",), "Groceries"),
+    (("restaurant", "dining", "coffee", "fast food", "food & drink"), "Dining Out"),
+    (("gas", "fuel"), "Gas & Fuel"),
+    (("auto maintenance", "auto service", "service & parts", "car maintenance", "auto repair"), "Auto Maintenance"),
+    (("parking", "taxi", "ride share", "rideshare", "public transit", "tolls"), "Parking & Transit"),
+    (("insurance",), "Insurance"),
+    (("subscription", "streaming"), "Subscriptions"),
+    (("home improvement", "furnishings", "home & garden", "lawn"), "Home & Garden"),
+    (("clothing", "shopping", "electronics"), "Shopping"),
+    (("entertainment", "recreation", "movies", "music"), "Entertainment"),
+    (("travel", "vacation", "hotel", "air travel", "airfare"), "Travel"),
+    (("personal care", "hair", "spa"), "Personal Care"),
+    (("gift",), "Gifts"),
+    (("medical", "doctor", "pharmac", "health", "dentist", "dental"), "Health & Medical"),
+    (("child care", "childcare", "kids", "baby"), "Kids"),
+    (("education", "tuition", "school"), "Education"),
+    (("charit", "donation", "giving"), "Giving"),
+    (("tax",), "Taxes"),
+]
+
+
+def _guess_app_category(cz, name):
+    n = name.lower()
+    for words, target in APP_CATEGORY_GUESSES:
+        if any(w in n for w in words):
+            return cz.named(target)
+    return None
+
+
+def _account_by_digits(name, accts):
+    """'Checking (…1234)' or 'Visa ...1234' from another app -> the one account here ending in those digits."""
+    m = re.search(r"(\d{4})\D*$", name)
+    if not m:
+        return None
+    fits = [a["id"] for a in accts if (a["external_id"] or "").strip()[-4:] == m.group(1) or m.group(1) in a["name"]]
+    return fits[0] if len(fits) == 1 else None
+
+
 def _parse_payload(conn, payload):
     try:
         raw = base64.b64decode(payload.get("content") or "")
@@ -1577,13 +1743,15 @@ def _classify(conn, account_id, rows, fmt=None):
     # twin of the same amount, closest dates first, so a charge just outside the CSV's range isn't taken
     # for its neighbour. Paired charges are already imported.
     # SimpleFIN words things its own way too, so it's a twin of every kind of file.
-    twins, used = TWIN_FORMATS.get(fmt, ()) + ("simplefin",), set()
+    # So do other budgeting apps' exports, which are often the same history you're also importing from the bank.
+    twins, used = TWIN_FORMATS.get(fmt, ()) + ("simplefin",) + importers.APP_FORMATS, set()
     if fmt:
         pairs = []
         for n, r in enumerate(pending):
             d = dt.date.fromisoformat(r["date"])
             for j, e in enumerate(existing):
-                other = e["format"] and e["format"] != fmt and (fmt == "simplefin" or e["format"] in twins)
+                other = e["format"] and e["format"] != fmt and (fmt == "simplefin" or fmt in importers.APP_FORMATS
+                                                                or e["format"] in twins)
                 if other and e["amount"] == r["amount"]:
                     gap = abs((dt.date.fromisoformat(e["original_date"]) - d).days)
                     if gap <= 3:
@@ -1616,6 +1784,8 @@ def import_preview(conn, payload):
     cat_names = {c["id"]: c["name"] for c in categories(conn)}
     chosen = {int(k): int(v) for k, v in (payload.get("accounts") or {}).items() if v}
     account_map = payload.get("account_map") or {}
+    category_map = payload.get("category_map") or {}  # a name in the file -> a category id, or "new"
+    from_app = parsed.get("format") in importers.APP_FORMATS
     out_sections = []
     for i, s in enumerate(parsed["sections"]):
         account_id, match = (chosen[i], "chosen") if chosen.get(i) else _suggest_account(conn, s, parsed, accts)
@@ -1626,20 +1796,35 @@ def import_preview(conn, payload):
             lower = {a["name"].lower(): a["id"] for a in accts}
             for n in names:
                 v = account_map.get(n)
-                v = int(v) if str(v or "").isdigit() and int(v) in acct_ids else lower.get(n.lower())
+                v = int(v) if str(v or "").isdigit() and int(v) in acct_ids else lower.get(n.lower()) or _account_by_digits(n, accts)
                 amap[n] = v or "new"
         by_account = defaultdict(list)
+        cmap = {}  # each category name in the file -> {id, how}: same (a category here has the name), guess, chosen, new
+        for n in sorted({r["category_name"] for r in s["rows"] if r.get("category_name")}, key=str.lower):
+            v = category_map.get(n)
+            if v == "new":
+                cmap[n] = {"id": None, "how": "new"}
+            elif str(v or "").isdigit() and int(v) in cat_names:
+                cmap[n] = {"id": int(v), "how": "chosen"}
+            elif cz.by_name.get(n.lower()):
+                cmap[n] = {"id": cz.by_name[n.lower()], "how": "same"}
+            elif from_app and _guess_app_category(cz, n):
+                cmap[n] = {"id": _guess_app_category(cz, n), "how": "guess"}
+            else:
+                cmap[n] = {"id": None, "how": "new"}
         for idx, r in enumerate(s["rows"]):
             r["i"] = idx
             target = amap.get(r.get("account_name")) if names else account_id
             r["target_account_id"] = target if isinstance(target, int) else None
             by_account[r["target_account_id"]].append(r)
             if r.get("category_name"):
-                cid = cz.by_name.get(r["category_name"].lower())
+                cid = cmap[r["category_name"]]["id"]
                 r["category_id"], r["new_category"] = cid, None if cid else r["category_name"]
-                rule = cz.rule_for(r["description"], target, r.get("amount"))
+                rule = cz.rule_for(r["description"] + " " + r.get("payee", ""), target, r.get("amount"))
                 r["payee"] = (rule and rule["rename_to"]) or r["payee"]
-                r["hidden"] = bool(rule and rule["hide"])
+                r["hidden"] = bool(rule and rule["hide"]) or bool(r.get("excluded"))
+                if from_app and rule and rule["category_id"] and not rule["uncategorize"]:
+                    r["category_id"], r["new_category"] = rule["category_id"], None  # your rules come first
             else:
                 r["category_id"], r["payee"], r["hidden"] = cz.categorize(r, target)
                 if not r["category_id"]:
@@ -1658,11 +1843,13 @@ def import_preview(conn, payload):
         out_sections.append({
             "index": i, "label": s["label"], "kind": s["kind"], "account_ref": s.get("account_ref"),
             "account_id": account_id, "account_match": match if account_id else None,
-            "balance": s.get("balance"), "account_names": amap,
+            "balance": s.get("balance"), "account_names": amap, "statement": s.get("statement"),
             "new_categories": sorted({r["new_category"] for r in s["rows"] if r.get("new_category")}),
+            "category_names": {n: dict(v, count=sum(1 for r in s["rows"] if r.get("category_name") == n))
+                               for n, v in cmap.items()} if from_app else {},
             "counts": dict(counts),
             "rows": [{k: r.get(k) for k in ("i", "date", "payee", "description", "amount", "category_id", "category",
-                                             "status", "account_name", "notes", "hidden", "paired", "twin")}
+                                             "status", "account_name", "notes", "hidden", "paired", "twin", "tags")}
                      for r in s["rows"]],
         })
     return {k: parsed.get(k) for k in ("format", "format_label", "needs_mapping", "headers", "sample", "mapping",
@@ -1687,7 +1874,10 @@ def import_commit(conn, payload):
     for name, target in amap.items():
         if target == "new":
             typ = _guess_account_type(name)
-            amap[name] = save_account(conn, {"name": name, "type": typ})
+            # Other apps write the last 4 digits after the name, "Visa (...1234)": keep them as the account number.
+            m = re.match(r"^(.*?)\s*\((?:\.\.\.|…|x+|\*+)?\s*(\d{4})\)\s*$", name)
+            amap[name] = save_account(conn, {"name": m.group(1) if m and m.group(1) else name, "type": typ,
+                                             "external_id": m.group(2) if m else None})
             created_accounts.append(name)
     cat_ids = {}
     for c in categories(conn):
@@ -1700,6 +1890,7 @@ def import_commit(conn, payload):
     main_account = sec["account_id"] or (next(iter(amap.values())) if amap else None)
     import_id = conn.execute("INSERT INTO imports(account_id, filename, format) VALUES (?,?,?)",
                              (main_account, payload.get("filename"), preview["format"])).lastrowid
+    cz = Categorizer(conn)
     added = 0
     for prow in sec["rows"]:
         if prow["i"] not in selected:
@@ -1713,8 +1904,21 @@ def import_commit(conn, payload):
                      (account_id, raw["date"], raw["date"], prow["payee"] or raw["description"], raw["description"],
                       raw["amount"], cat, raw.get("notes"), int(bool(prow.get("hidden"))), raw.get("external_id"),
                       dedupe_key(raw["date"], raw["amount"], raw["description"]), import_id))
+        tid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        rule = cz.rule_for(raw["description"] + " " + raw.get("payee", ""), account_id, raw["amount"])
+        tags = list(raw.get("tags") or []) + ([rule["tag"]] if rule and rule["tag"] else [])
+        for name in dict.fromkeys(filter(None, map(_tag_name, tags))):
+            conn.execute("INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id) VALUES (?,?)", (tid, _tag_id(conn, name)))
         added += 1
     conn.execute("UPDATE imports SET added=? WHERE id=?", (added, import_id))
+    statement = None
+    if sec.get("statement") and sec["account_id"]:  # a statement PDF: keep its balances to check the account against
+        st = sec["statement"]
+        conn.execute("""INSERT INTO statements(account_id, start_date, end_date, opening, closing, source) VALUES (?,?,?,?,?,?)
+                        ON CONFLICT(account_id, end_date) DO UPDATE SET start_date=excluded.start_date,
+                        opening=excluded.opening, closing=excluded.closing, source=excluded.source""",
+                     (sec["account_id"], st["start"], st["end"], st["opening"], st["closing"], preview["format"]))
+        statement = st
 
     balance_recorded = None
     if sec["balance"] and sec["account_id"]:
@@ -1733,7 +1937,7 @@ def import_commit(conn, payload):
         import_id = None
     conn.commit()
     return {"added": added, "balance": balance_recorded, "created_accounts": created_accounts,
-            "created_categories": created_categories, "import_id": import_id}
+            "created_categories": created_categories, "import_id": import_id, "statement": statement}
 
 
 def imports(conn):
@@ -1977,24 +2181,29 @@ def trends(conn, months=12):
             "has_savings": bool(sav), "into_buckets": into_buckets, "buckets": buckets}
 
 
-def export_csv(conn):
+def export_csv(conn, q=None):
+    """Every transaction as CSV, one row per split line; with q, only what the Transactions page's filters pick."""
+    where, params, _, _ = _txn_filters(conn, q or {})
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["date", "bank_date", "account", "payee", "bank_description", "category", "parent_category",
-                "amount", "split", "hidden", "notes"])
-    for r in conn.execute("""
+                "amount", "split", "hidden", "notes", "tags"])
+    for r in conn.execute(f"""
         SELECT t.date, t.original_date, a.name AS account, t.payee, t.original_description, c.name AS category,
                p.name AS parent, COALESCE(s.amount, t.amount) AS amount,
                CASE WHEN s.id IS NULL THEN '' ELSE 'yes' END AS split, MAX(t.hidden, COALESCE(s.hidden, 0)) AS hidden,
-               COALESCE(s.memo, t.notes) AS notes
+               COALESCE(s.memo, t.notes) AS notes,
+               (SELECT group_concat(g.name, ', ') FROM transaction_tags tt JOIN tags g ON g.id = tt.tag_id
+                 WHERE tt.transaction_id = t.id) AS tags
           FROM transactions t JOIN accounts a ON a.id = t.account_id
           LEFT JOIN splits s ON s.transaction_id = t.id
           LEFT JOIN categories c ON c.id = COALESCE(s.category_id, CASE WHEN s.id IS NULL THEN t.category_id END)
           LEFT JOIN categories p ON p.id = c.parent_id
-         ORDER BY t.date, t.id, s.id"""):
+         {"WHERE " + " AND ".join(where) if where else ""}
+         ORDER BY t.date, t.id, s.id""", params):
         w.writerow([r["date"], r["original_date"], r["account"], r["payee"], r["original_description"],
                     r["category"] or "", r["parent"] or "", f"{r['amount'] / 100:.2f}", r["split"],
-                    "yes" if r["hidden"] else "", r["notes"] or ""])
+                    "yes" if r["hidden"] else "", r["notes"] or "", r["tags"] or ""])
     return buf.getvalue()
 
 
@@ -2011,7 +2220,9 @@ SETTING_KEYS = ("report_to", "watch_enabled", "watch_folder",
                 "report_from", "mail_method", "report_last_sent", "auto_send", "auto_send_day", "auto_send_last_run", "auto_from",
                 "progress_days", "progress_last_sent",
                 # updates.py
-                "update_check", "update_auto", "update_checked", "update_latest", "seen_version")
+                "update_check", "update_auto", "update_checked", "update_latest", "seen_version",
+                # insights.py: the Review page's two limits, and the forecast's account and warning level
+                "review_large", "review_times", "forecast_account", "forecast_floor")
 
 
 def get_settings(conn):

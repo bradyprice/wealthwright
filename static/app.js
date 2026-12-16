@@ -7,7 +7,7 @@ const view = $('#view');
 const state = {
   accounts: [], categories: [], accountTypes: [], today: new Date().toISOString().slice(0, 10),
   dbPath: '', backupDir: '',
-  tx: { month: null, period: 'month', start: '', end: '', account_id: '', account_not: '', category_id: '', category_not: '', q: '', hidden: '', import_id: '', import_label: '', selected: new Set(), offset: 0 },
+  tx: { month: null, period: 'month', start: '', end: '', account_id: '', account_not: '', category_id: '', category_not: '', q: '', hidden: '', tag: '', import_id: '', import_label: '', selected: new Set(), offset: 0 },
   budgetMonth: null,
   budgetView: 'budget',
   compare: { preset: 'prev3', months: [], focus: '' },
@@ -232,6 +232,7 @@ const routes = {
   dashboard: renderDashboard, transactions: renderTransactions, budget: renderBudget, trends: renderTrends,
   accounts: renderAccounts, import: renderImport, settings: renderSettings, checklist: renderChecklist,
   returns: renderReturns, customize: renderCustomize, setup: renderSetup,
+  recurring: renderRecurring, review: renderReview, reports: renderReports,
 };
 const NAV_PARENT = { returns: 'transactions' };  // pages without their own sidebar link
 
@@ -241,8 +242,10 @@ async function refreshMeta() {
   state.stamp = b.stamp;
   Object.assign(state, { accounts: b.accounts, categories: b.categories, accountTypes: b.account_types,
     today: b.today, dbPath: b.db_path, backupDir: b.backup_dir, backupProblem: b.backup_problem, returnsPending: b.returns,
-    suggestions: b.suggestions, household: b.household, demo: b.demo, practice: b.practice, setupDone: b.setup_done, update: b.update });
+    suggestions: b.suggestions, household: b.household, demo: b.demo, practice: b.practice, setupDone: b.setup_done, update: b.update,
+    reviewPending: b.review });
   paintReturnsBadge();
+  paintReviewBadge();
   paintSuggestionsBadge();
   $('#side-foot').replaceChildren(...[b.household && h('div', {}, b.household), b.demo && h('div', { class: 'badge warn' }, 'Demo: made-up data'),
     b.practice && h('div', { class: 'badge warn' }, 'Practice: starts over each time'),
@@ -529,6 +532,7 @@ async function renderTransactions(params) {
     tx.category_not = params.get('category_not') ?? '';
     tx.account_not = params.get('account_not') ?? '';
     tx.q = params.get('q') ?? '';
+    tx.tag = params.get('tag') ?? '';
     tx.import_id = params.get('import_id') ?? '';
     tx.import_label = params.get('import_label') ?? '';
     history.replaceState(null, '', '#/transactions');
@@ -597,7 +601,7 @@ async function renderTransactions(params) {
     oninput: debounce(() => { tx.q = search.value; load(); }, 250) });
   const summary = h('div', { class: 'muted small', style: 'margin-bottom:8px' });
   // Back to this month, every account and category, no search: shown only when something's filtered.
-  const FILTERS = ['account_id', 'account_not', 'category_id', 'category_not', 'q', 'hidden', 'import_id', 'import_label', 'start', 'end'];
+  const FILTERS = ['account_id', 'account_not', 'category_id', 'category_not', 'q', 'hidden', 'tag', 'import_id', 'import_label', 'start', 'end'];
   const resetBtn = btn('Reset filters', () => {
     for (const k of FILTERS) tx[k] = '';
     Object.assign(tx, { period: 'month', month: thisMonth() });
@@ -608,9 +612,25 @@ async function renderTransactions(params) {
   const importChip = h('div', { class: 'alert' + (tx.import_id ? '' : ' hidden'), style: 'margin-bottom:8px' },
     h('span', {}, `Only transactions added by importing ${tx.import_label || 'one file'}.`),
     h('button', { class: 'link', onclick: () => { tx.import_id = ''; tx.import_label = ''; importChip.classList.add('hidden'); load(); } }, 'Show all'));
+  const tagRow = tagFilterRow(tx.tag, (name) => { tx.tag = name; render(); });
+  const csvLink = h('a', { class: 'btn', download: '', title: 'Every transaction the filters show, with tags and notes' }, 'Save as CSV');
   const tableBox = h('div');
   const moreBox = h('div', { style: 'margin-top:10px; text-align:center' });
   const bulkCount = h('span');
+  const bulkTag = h('input', { placeholder: 'Tag', 'aria-label': 'Tag', style: 'width:120px', list: 'tag-names' });
+  const tagNames = h('datalist', { id: 'tag-names' });
+  loadTags().then((list) => tagNames.replaceChildren(...list.map((t) => h('option', { value: t.name }))));
+  async function bulkTagged(remove) {
+    const name = bulkTag.value.trim();
+    if (!name) return toast('Type a tag first.');
+    try {
+      const r = await api('POST', '/api/transactions/bulk', { ids: [...tx.selected], [remove ? 'remove_tag' : 'add_tag']: name });
+      toast(`${remove ? 'Took' : 'Tagged'} ${r.updated} transaction${r.updated === 1 ? '' : 's'} ${remove ? 'out of' : 'as'} “${name}”.`);
+      bulkTag.value = '';
+      await loadTags(true);
+      render();
+    } catch (e) { fail(e); }
+  }
   const bulkCat = categorySelect('', null, { blank: 'Choose category…' });
   const bulk = h('div', { class: 'bulkbar hidden' }, bulkCount, bulkCat,
     btn('Apply', async () => {
@@ -622,6 +642,7 @@ async function renderTransactions(params) {
       } catch (e) { fail(e); }
     }, 'primary'),
     btn('Hide', () => bulkHidden(true)), btn('Unhide', () => bulkHidden(false)),
+    h('span', { class: 'bulk-tags' }, bulkTag, tagNames, btn('Add tag', () => bulkTagged(false)), btn('Remove tag', () => bulkTagged(true))),
     btn('Clear', () => { tx.selected.clear(); tableBox.querySelectorAll('tbody input[type=checkbox]').forEach((c) => { c.checked = false; }); onSelect(); }));
 
   async function bulkHidden(hidden) {
@@ -664,16 +685,20 @@ async function renderTransactions(params) {
     const pages = keepId != null ? tx.offset + 300 : 300;  // keep everything already loaded with "Load more"
     if (!append) { if (keepId == null) tx.offset = 0; tx.selected.clear(); onSelect(); }
     const p = new URLSearchParams({ limit: String(append ? 300 : pages), offset: String(append ? tx.offset : 0) });
-    for (const k of ['account_id', 'account_not', 'category_id', 'category_not', 'q', 'hidden', 'import_id']) if (tx[k]) p.set(k, tx[k]);
+    for (const k of ['account_id', 'account_not', 'category_id', 'category_not', 'q', 'hidden', 'tag', 'import_id']) if (tx[k]) p.set(k, tx[k]);
     const range = periodRange(tx.period);
     if (range.start) p.set('start', range.start);
     if (range.end) p.set('end', range.end);
+    const csv = new URLSearchParams(p);
+    csv.delete('limit'); csv.delete('offset');
+    csvLink.href = '/api/export/transactions.csv?' + csv;
     let r;
     try { r = await api('GET', '/api/transactions?' + p); } catch (e) { return fail(e); }
     if (mine !== seq) return;
     const t = r.totals;
-    summary.textContent = `${t.count} transaction${t.count === 1 ? '' : 's'} · In ${money(t.inflow)} · Out ${money(-t.outflow || 0)} · Net ${money(t.inflow + t.outflow)}`
+    summary.textContent = (tx.tag ? `Tagged “${tx.tag}”: ` : '') + `${t.count} transaction${t.count === 1 ? '' : 's'} · In ${money(t.inflow)} · Out ${money(-t.outflow || 0)} · Net ${money(t.inflow + t.outflow)}`
       + (t.hidden ? ` · ${t.hidden} hidden, not counted` : '');
+    if (tx.tag) summary.append(' · ', h('a', { href: '#/reports?' + new URLSearchParams(range.start ? { start: range.start, end: range.end || state.today } : {}) }, 'See it in Reports'));
     if (!append) {
       if (!r.transactions.length) {
         tableBox.replaceChildren(h('div', { class: 'card empty' }, state.accounts.length
@@ -710,9 +735,9 @@ async function renderTransactions(params) {
   setView(
     h('div', { class: 'head' }, h('h1', {}, 'Transactions'), h('span', { class: 'spacer' }),
       h('a', { class: 'btn', href: '#/returns' }, 'Returns', state.returnsPending ? h('span', { class: 'nav-badge' }, String(state.returnsPending)) : null),
-      btn('+ Add transaction', () => txModal(null, () => load()))),
+      csvLink, btn('+ Add transaction', () => txModal(null, () => load()))),
     h('div', { class: 'toolbar' }, periodSel, monthNav, custom, acctSel, catSel, hidSel, search, resetBtn),
-    importChip, summary, tableBox, moreBox, bulk);
+    tagRow, importChip, summary, tableBox, moreBox, bulk);
   sync();
 }
 
@@ -991,7 +1016,8 @@ function txRow(t, ctx) {
     h('td', {}, cb),
     h('td', {}, date, moved),
     h('td', { class: 'txn-payee' }, payee, t.hidden ? h('span', { class: 'badge', style: 'margin-left:6px' }, 'hidden') : null,
-      noteLine, subText ? h('div', { class: 'txn-sub', title: subText }, subText) : null),
+      noteLine, subText ? h('div', { class: 'txn-sub', title: subText }, subText) : null,
+      t.tags && t.tags.length ? h('div', { class: 'txn-tags' }, t.tags.map((g) => tagChip(g, null, () => { location.hash = '#/transactions?' + new URLSearchParams({ tag: g }); }))) : null),
     h('td', { class: 'txn-cat' }, catCell),
     h('td', { class: 'muted small' }, t.account_name),
     h('td', { class: 'num' }, amountEl(t.amount)),
@@ -1051,6 +1077,7 @@ function txModal(t, onDone) {
   const cat = categorySelect(t.category_id, null);
   const notes = h('textarea', { rows: 2 });
   notes.value = t.notes || '';
+  const tags = tagEditor(t.tags || []);
   const hidden = h('input', { type: 'checkbox', checked: !!t.hidden });
 
   const body = h('div', { class: 'form' },
@@ -1058,6 +1085,7 @@ function txModal(t, onDone) {
     field('Amount', amt), field('Direction', dir),
     split ? field('Category', h('span', { style: 'padding:6px 0' }, `Split across ${t.splits.length} categories`), 'full') : field('Category', cat, 'full'),
     field('Notes', notes, 'full'),
+    h('div', { class: 'field full' }, h('span', { class: 'small muted' }, 'Tags'), tags.el),
     h('label', { class: 'check full' }, hidden, 'Hide from spending, budgets and reports'),
     !isNew && h('p', { class: 'muted small full', style: 'margin:0' },
       `From the bank: “${t.original_description || t.payee}” on ${t.original_date}` + (t.account_name ? ` · ${t.account_name}` : '')));
@@ -1065,13 +1093,14 @@ function txModal(t, onDone) {
   async function save() {
     const cents = toCents(amt.value);
     if (!split && (cents == null || cents === 0)) return toast('Enter an amount.');
-    const fields = { date: date.value, payee: payee.value, notes: notes.value, hidden: hidden.checked };
+    const fields = { date: date.value, payee: payee.value, notes: notes.value, hidden: hidden.checked, tags: tags.get() };
     if (!split) Object.assign(fields, { amount: Number(dir.value) * Math.abs(cents), category_id: cat.value ? Number(cat.value) : null });
     try {
       if (isNew) await api('POST', '/api/transactions', { ...fields, account_id: Number(acct.value) });
       else await api('PUT', `/api/transactions/${t.id}`, fields);
       close();
       toast(isNew ? 'Transaction added.' : 'Saved.');
+      loadTags(true);
       onDone && onDone();
     } catch (e) { fail(e); }
   }
@@ -1082,6 +1111,7 @@ function txModal(t, onDone) {
     } }, 'Delete'),
     !isNew && btn('Make a rule…', () => ruleModal({ match_text: ruleKey(t.original_description || t.payee), category_id: t.category_id, example_amount: t.amount, example_id: t.id })),
     !isNew && btn('Split…', () => splitModal(t, () => onDone && onDone())),
+    !isNew && btn('Repeats…', () => repeatsModal(t)),
     btn('Cancel', () => close()),
     btn(isNew ? 'Add' : 'Save', save, 'primary'),
   ];
@@ -1175,6 +1205,9 @@ function ruleModal(rule = {}, onDone) {
   if (rule.uncategorize) cat.value = 'clear';
   const acct = accountSelect(rule.account_id || '', null, { blank: 'Any account' });
   const rename = h('input', { value: rule.rename_to || '', placeholder: 'Leave blank to keep the bank’s name' });
+  const tag = h('input', { value: rule.tag || '', placeholder: 'e.g. Tax-deductible, HSA, Deck project', list: 'rule-tags' });
+  const ruleTags = h('datalist', { id: 'rule-tags' });
+  loadTags().then((list) => ruleTags.replaceChildren(...list.map((t) => h('option', { value: t.name }))));
   const hide = h('input', { type: 'checkbox', checked: !!rule.hide });
   // Optional amount: any, exactly, or between (either end may be left blank). Money in or out alike.
   const lo = rule.amount_min, hi = rule.amount_max;
@@ -1234,6 +1267,7 @@ function ruleModal(rule = {}, onDone) {
     field('Set the category to', cat), field('Only in this account', acct),
     field('Only when the amount is (money in or out)', h('div', { style: 'display:flex; gap:8px; align-items:center' }, amtMode, amtA, andLbl, amtB), 'full'),
     field('Rename the payee to', rename, 'full'),
+    field('Add a tag (optional)', h('div', {}, tag, ruleTags), 'full'),
     h('label', { class: 'check full' }, hide, 'Hide matching transactions from spending and reports'),
     field('Apply to', mode, 'full'),
     h('p', { class: 'muted small full', style: 'margin:0' },
@@ -1243,7 +1277,7 @@ function ruleModal(rule = {}, onDone) {
     btn('Save rule', async () => {
       const data = { match_text: text.value, category_id: cat.value && cat.value !== 'clear' ? Number(cat.value) : null,
         uncategorize: cat.value === 'clear',
-        account_id: acct.value ? Number(acct.value) : null, rename_to: rename.value, hide: hide.checked, apply: mode.value, ...amounts() };
+        account_id: acct.value ? Number(acct.value) : null, rename_to: rename.value, tag: tag.value, hide: hide.checked, apply: mode.value, ...amounts() };
       if (amtMode.value && data.amount_min == null && data.amount_max == null) { fail(new Error('Type the amount, or choose “Any amount”.')); return; }
       try {
         const r = await api(rule.id ? 'PUT' : 'POST', rule.id ? `/api/rules/${rule.id}` : '/api/rules', data);
@@ -2205,6 +2239,7 @@ async function renderAccounts(params) {
       h('div', { class: 'grid kpis' }, kpi('Net worth', money(assets - debts, true), null, 'big'), kpi('Assets', money(assets, true)), kpi('Debts', money(debts, true))),
       h('div', { class: 'table-wrap' }, h('table', {}, h('tbody', {}, sections))),
       h('p', { class: 'muted small' }, 'Balances come from imported files (QFX/OFX, Venmo, Chase checking, Fidelity positions) or what you type in. For credit cards and loans, enter what you owe as a positive number.'),
+      statementsCard(),
     ] : welcome());
   if (params.get('update') && state.accounts.length) {
     history.replaceState(null, '', '#/accounts');
@@ -2367,9 +2402,9 @@ function dropZone(input) {
   return drop;
 }
 
-async function renderImport() {
+async function renderImport(params) {
   await refreshMeta();
-  const input = h('input', { type: 'file', multiple: true, accept: '.csv,.ofx,.qfx,.qbo,.txt,.pdf', class: 'hidden',
+  const input = h('input', { type: 'file', multiple: true, accept: '.csv,.ofx,.qfx,.qbo,.txt,.pdf,.qif,.zip', class: 'hidden',
     onchange: () => { addFiles(input.files); input.value = ''; } });
   const drop = dropZone(input);
   const cardsBox = h('div', { id: 'cards', style: 'margin-top:14px' });
@@ -2381,8 +2416,9 @@ async function renderImport() {
     h('div', { class: 'head' }, h('h1', {}, 'Import'), h('span', { class: 'spacer' })),
     !state.accounts.length && h('div', { class: 'alert' }, h('b', {}, 'Tip:'), h('span', {}, 'add your accounts first so files can be matched to them — or create one from the import screen.'),
       h('a', { href: '#/accounts' }, 'Accounts')),
-    autoBox, syncBox, checklistEl(),
+    missingDaysNote(params), autoBox, syncBox, checklistEl(),
     h('h3', {}, 'Import files yourself'),
+    otherAppsCard(),
     drop, input, cardsBox,
     teachHelp(false),
     h('h3', {}, 'Recent imports'), historyBox,
@@ -2467,7 +2503,7 @@ async function paintAuto(box) {
 async function reviewInboxFile(item) {
   try {
     const f = await api('GET', `/api/inbox/${item.id}/file`);
-    const card = { name: f.filename, content: f.content, flip: false, mapping: null, accounts: {}, account_map: {},
+    const card = { name: f.filename, content: f.content, flip: false, mapping: null, accounts: {}, account_map: {}, category_map: {},
       preview: null, selected: [], done: {}, loading: true, error: null, showMapping: false, inboxId: item.id };
     state.cards.unshift(card);
     previewCard(card);
@@ -2487,13 +2523,13 @@ function importHelp() {
       item('Venmo', 'on venmo.com, open Statements, pick the month, and download the CSV. It has the notes and the ending balance. Bank-side “VENMO” charges are treated as transfers so nothing is counted twice.'),
       item('Fidelity', 'on the Positions page, use the Download button. That one file updates the balance of every Fidelity account at once. For a cash management account’s transactions, download from Activity & Orders.'),
       item('Retirement, 529, loans and anything else', 'use Update balances on the Accounts page once a month. It takes about a minute.'),
-      item('Moving from another budgeting app', 'export its transactions to CSV, import that file here and map its account and category columns. Wealthwright creates the accounts and categories for you.')),
+      item('Moving from another budgeting app', 'see “Moving from another app?” above. Monarch, YNAB, Quicken (QIF), Mint, Copilot and Empower files are read as they are; any other CSV works once you pick its columns.')),
     h('p', { class: 'muted small' }, 'Duplicates are skipped automatically, so overlapping date ranges are fine. Every import can be undone below. For files that import by themselves, prefer QFX/OFX: it carries the account number, so it matches on its own.'));
 }
 
 /** Put a file on the page and read it. Resolves to its card once it's been read (or couldn't be). */
 async function addFile(file) {
-  const card = { name: file.name, content: null, flip: false, mapping: null, accounts: {}, account_map: {},
+  const card = { name: file.name, content: null, flip: false, mapping: null, accounts: {}, account_map: {}, category_map: {},
     preview: null, selected: [], done: {}, loading: true, error: null, showMapping: false };
   state.cards.unshift(card);
   paintCards();
@@ -2508,7 +2544,7 @@ function addFiles(files) { for (const file of files) addFile(file); }
 
 function payloadOf(card, extra = {}) {
   return { filename: card.name, content: card.content, flip: card.flip, mapping: card.mapping,
-    accounts: card.accounts, account_map: card.account_map, ...extra };
+    accounts: card.accounts, account_map: card.account_map, category_map: card.category_map, ...extra };
 }
 
 async function previewCard(card) {
@@ -2624,8 +2660,12 @@ function sectionEl(card, s) {
         return h('tr', {}, h('td', {}, name), h('td', {}, '→'), h('td', {}, sel2));
       }))));
   }
-  if (s.new_categories && s.new_categories.length) {
+  if (s.category_names && Object.keys(s.category_names).length) kids.push(categoryMapEl(card, s));
+  else if (s.new_categories && s.new_categories.length) {
     kids.push(h('p', { class: 'small muted', style: 'margin:4px 0' }, `New categories will be created: ${s.new_categories.join(', ')}. You can merge them into Wealthwright’s categories later on the Rules & categories page.`));
+  }
+  if (s.statement) {
+    kids.push(h('p', { class: 'small muted', style: 'margin:4px 0' }, `The statement’s balances (${shortDate(s.statement.start)} to ${shortDate(s.statement.end)}) are kept too, to check this account against on the Accounts page.`));
   }
   kids.push(h('div', { class: 'toolbar small' },
     h('span', { class: 'badge ok' }, `${counts.new || 0} new`),
@@ -2679,6 +2719,7 @@ async function commitSection(card, s) {
     if (r.balance) parts.push(`Saved a balance of ${money(r.balance.amount)}` + (acct ? ` for ${acct.name}` : '') + ` on ${shortDate(r.balance.date)}.`);
     if (r.created_accounts.length) parts.push(`New accounts: ${r.created_accounts.join(', ')}.`);
     if (r.created_categories.length) parts.push(`New categories: ${r.created_categories.join(', ')}.`);
+    if (r.statement) parts.push('The statement’s balances were saved for checking on Accounts.');
     card.done[s.index] = parts.join(' ');
     card.doneImport = card.doneImport || {};
     card.doneImport[s.index] = r.import_id ? { id: r.import_id, label: card.name || card.filename || 'this file' } : null;

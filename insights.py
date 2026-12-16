@@ -1,0 +1,506 @@
+"""Looking ahead and checking up: recurring charges, the cash-flow forecast, the Review list, reports for any
+stretch of dates, and checking accounts against their statements.
+
+Everything here is worked out from the transactions each time it's asked for. What's kept is only what you
+said: recurring_marks ("not recurring", or how often something repeats), review_seen (what you've looked at)
+and statements (balances to check against). All amounts are integer cents.
+"""
+import datetime as dt
+import re
+import statistics
+from collections import defaultdict
+
+import store
+from store import UserError
+
+HISTORY_DAYS = 800          # how far back to look for repeating charges
+REVIEW_DAYS = 60            # how far back the Review page looks
+LARGE_DEFAULT = 50000       # "flag any charge over $500"
+TIMES_DEFAULT = 3           # "or 3x what's usual at that shop"
+
+# key, label, shortest and longest gap in days, times a year
+CADENCES = [
+    ("week", "Every week", 5, 9, 52),
+    ("2weeks", "Every 2 weeks", 12, 16, 26),
+    ("semimonth", "Twice a month", 12, 19, 24),
+    ("month", "Monthly", 26, 35, 12),
+    ("quarter", "Every 3 months", 80, 100, 4),
+    ("half", "Twice a year", 170, 195, 2),
+    ("year", "Yearly", 350, 380, 1),
+]
+CADENCE = {c[0]: c for c in CADENCES}
+SELDOM = ("quarter", "half", "year")
+
+
+def _today():
+    return dt.date.fromisoformat(store.today())
+
+
+def _norm(payee):
+    """The words of a payee, without store numbers: 'NETFLIX.COM #123' and 'Netflix.com 456' are one payee."""
+    p = re.sub(r"[#*\d]+", " ", (payee or "").lower())
+    return re.sub(r"\s+", " ", p).strip() or (payee or "").lower()
+
+
+def key_of(account_id, payee, amount):
+    return f"{account_id}:{_norm(payee)}:{'out' if amount < 0 else 'in'}"
+
+
+def _add_months(d, n):
+    m = d.month - 1 + n
+    y, m = d.year + m // 12, m % 12 + 1
+    return dt.date(y, m, min(d.day, int(store._month_end(f"{y:04d}-{m:02d}")[8:])))
+
+
+def _next(cadence, last, days=None):
+    """The date after `last` for a cadence. days: the two days of the month for 'twice a month'."""
+    if cadence == "semimonth" and days:
+        for k in range(0, 3):
+            m = _add_months(last.replace(day=1), k)
+            for d in sorted(days):
+                cand = m.replace(day=min(d, int(store._month_end(m.isoformat()[:7])[8:])))
+                if cand > last:
+                    return cand
+    months = {"month": 1, "quarter": 3, "half": 6, "year": 12}.get(cadence)
+    if months:
+        return _add_months(last, months)
+    return last + dt.timedelta(days={"week": 7, "2weeks": 14, "semimonth": 15}.get(cadence, 30))
+
+
+def _same(amounts, tol=0.01):
+    a = [abs(x) for x in amounts]
+    return bool(a) and max(a) <= min(a) * (1 + tol)
+
+
+# ---------------------------------------------------------------- recurring
+
+def marks(conn):
+    return {r["key"]: dict(r) for r in conn.execute("SELECT * FROM recurring_marks")}
+
+
+def mark(conn, key, status, cadence=None):
+    """status 'not' (not recurring), 'yes' (keep tracking it; with cadence, it repeats that often), or None to forget."""
+    if status not in ("not", "yes", None):
+        raise UserError("Unknown choice.")
+    if cadence and cadence not in CADENCE:
+        raise UserError("Pick how often it repeats.")
+    if status is None:
+        conn.execute("DELETE FROM recurring_marks WHERE key=?", (key,))
+    else:
+        conn.execute("""INSERT INTO recurring_marks(key, status, cadence) VALUES (?,?,?)
+                        ON CONFLICT(key) DO UPDATE SET status=excluded.status, cadence=excluded.cadence""", (key, status, cadence))
+    conn.commit()
+
+
+def mark_transaction(conn, txn_id, cadence):
+    """'Repeats…' on a transaction: it's recurring, this often."""
+    t = conn.execute("SELECT account_id, payee, amount FROM transactions WHERE id=?", (txn_id,)).fetchone()
+    if not t:
+        raise UserError("Transaction not found.")
+    key = key_of(t["account_id"], t["payee"], t["amount"])
+    mark(conn, key, "yes", cadence)
+    return key
+
+
+def _groups(conn, today):
+    since = (today - dt.timedelta(days=HISTORY_DAYS)).isoformat()
+    sav = store.savings_ids(conn)
+    groups = defaultdict(list)
+    for t in conn.execute("""SELECT t.id, t.account_id, t.date, t.payee, t.amount, t.category_id, t.hidden,
+                                    a.name AS account_name, c.name AS category_name, c.kind
+                               FROM transactions t JOIN accounts a ON a.id = t.account_id
+                               LEFT JOIN categories c ON c.id = t.category_id
+                              WHERE t.date >= ? AND t.amount != 0 ORDER BY t.date, t.id""", (since,)):
+        t = dict(t)
+        t["savings"] = t["category_id"] in sav
+        groups[key_of(t["account_id"], t["payee"], t["amount"])].append(t)
+    return groups
+
+
+def _series(key, ts, today, said):
+    """One recurring charge from a payee's transactions in one account, or None if they don't repeat."""
+    by_day = defaultdict(list)
+    for t in ts:
+        by_day[t["date"]].append(t)
+    forced = said.get("cadence") if said and said["status"] == "yes" else None
+    if not forced and sum(len(v) > 1 for v in by_day.values()) > len(by_day) * 0.1:
+        return None  # often several a day: a shop, not a bill
+    dates = [dt.date.fromisoformat(d) for d in sorted(by_day)]
+    amts = [sum(t["amount"] for t in by_day[d.isoformat()]) for d in dates]
+    days = None
+    if forced:
+        cad = CADENCE[forced]
+        if forced == "semimonth":
+            days = sorted({d.day for d in dates[-4:]})[-2:] or None
+    else:
+        if len(dates) < 2:
+            return None
+        gaps = [(b - a).days for a, b in zip(dates, dates[1:])]
+        med = statistics.median(gaps)
+        doms = sorted({d.day for d in dates[-8:]})
+        cad = None
+        if len(dates) >= 4 and len(doms) == 2 and all(12 <= g <= 19 for g in gaps[-6:]) and doms[1] - doms[0] >= 7:
+            cad, days = CADENCE["semimonth"], doms  # the 15th and the last day, say
+        else:
+            cad = next((c for c in CADENCES if c[0] != "semimonth" and c[2] <= med <= c[3]), None)
+        if not cad:
+            return None
+        if sum(cad[2] <= g <= cad[3] for g in gaps) / len(gaps) < 0.75:
+            return None
+        if len(dates) < (2 if cad[0] in ("half", "year") else 3):
+            return None
+    seldom = cad[0] in SELDOM
+    steady = _same(amts[-2:], 0.15) if seldom else _same(amts[-3:])
+    if seldom and not steady and not forced:
+        return None
+    per = 365 / cad[4]
+    if not forced and (today - dates[-1]).days > per * 1.5 + 5:
+        return None  # it stopped
+    last = ts[-1]
+    out = last["amount"] < 0
+    if not out and last["kind"] not in ("income", None):
+        return None  # the other side of a transfer, or refunds
+    group = ("income" if not out else
+             "transfer" if last["kind"] in ("transfer",) or last["savings"] or last["hidden"] else
+             "yearly" if seldom else "bill")
+    usual = amts[-1] if steady else round(statistics.mean(amts[-6:]))
+    change = None
+    moved = [i for i in range(1, len(amts)) if abs(amts[i] - amts[i - 1]) > abs(amts[i - 1]) * 0.01]
+    if moved:
+        i = moved[-1]
+        before = amts[max(0, i - 2):i]
+        if _same(amts[i:]) and _same(before) and (today - dates[i]).days <= (400 if seldom else 120):
+            change = {"from": amts[i - 1], "to": amts[-1], "since": dates[i].isoformat()}
+    nxt = _next(cad[0], dates[-1], days)
+    return {
+        "key": key, "name": last["payee"], "account": last["account_name"], "account_id": last["account_id"],
+        "category": last["category_name"], "category_id": last["category_id"], "group": group,
+        "cadence": cad[0], "how": cad[1], "per_year": cad[4], "usual": usual, "varies": not steady,
+        "last": dates[-1].isoformat(), "next": nxt.isoformat(), "days": days, "count": len(dates),
+        "since": dates[0].isoformat(), "change": change, "kept": bool(said and said["status"] == "yes"),
+        "new": not seldom and (today - dates[0]).days < 100 and not (said and said["status"] == "yes"),
+        "history": [{"date": d.isoformat(), "amount": a} for d, a in zip(dates[-12:], amts[-12:])],
+    }
+
+
+def find(conn, today=None):
+    """Recurring charges and income: {'items': [...], 'ignored': [...]} ('Not recurring' ones, to undo)."""
+    today = today or _today()
+    said = marks(conn)
+    items, ignored = [], []
+    for key, ts in _groups(conn, today).items():
+        s = said.get(key)
+        r = _series(key, ts, today, s)
+        if not r:
+            continue
+        if s and s["status"] == "not":
+            ignored.append({"key": key, "name": r["name"], "account": r["account"]})
+            continue
+        items.append(r)
+    items.sort(key=lambda r: r["next"])
+    return {"items": items, "ignored": sorted(ignored, key=lambda r: r["name"].lower())}
+
+
+# ---------------------------------------------------------------- forecast
+
+def forecast_accounts(conn):
+    return [dict(a) for a in conn.execute("""SELECT a.id, a.name, a.type,
+                                                    (SELECT COUNT(*) FROM transactions t WHERE t.account_id = a.id
+                                                       AND t.date >= date('now', '-90 days')) AS recent
+                                               FROM accounts a WHERE a.closed = 0 AND a.type IN ('checking', 'savings')
+                                              ORDER BY a.type = 'checking' DESC, recent DESC, a.id""")]
+
+
+def forecast(conn, account_id=None, days=90, today=None):
+    """What's expected to come in and go out of one account, from its recurring charges, plus its usual day-to-day
+    spending. The page draws the balance from `start` day by day."""
+    today = today or _today()
+    settings = store.get_settings(conn)
+    accts = forecast_accounts(conn)
+    ids = [a["id"] for a in accts]
+    if not account_id and str(settings.get("forecast_account") or "").isdigit() and int(settings["forecast_account"]) in ids:
+        account_id = int(settings["forecast_account"])
+    account_id = int(account_id) if account_id and int(account_id) in ids else (ids[0] if ids else None)
+    floor = int(settings["forecast_floor"]) if str(settings.get("forecast_floor") or "").lstrip("-").isdigit() else 150000
+    out = {"accounts": [{"id": a["id"], "name": a["name"]} for a in accts], "account_id": account_id, "floor": floor,
+           "today": today.isoformat(), "days": days, "events": [], "start": None}
+    if not account_id:
+        return out
+    bal = conn.execute("SELECT date, balance FROM balances WHERE account_id=? ORDER BY date DESC LIMIT 1", (account_id,)).fetchone()
+    if not bal:
+        out["needs_balance"] = True
+        return out
+    after = conn.execute("SELECT COALESCE(SUM(amount), 0), MAX(original_date) FROM transactions WHERE account_id=? AND original_date > ?",
+                         (account_id, bal["date"])).fetchone()
+    out["start"] = bal["balance"] + after[0]
+    out["as_of"] = max(bal["date"], after[1] or bal["date"])
+
+    rec = [r for r in find(conn, today)["items"] if r["account_id"] == account_id]
+    by_month = defaultdict(int)  # payee words and month -> total, for bills that vary with the season
+    for t in conn.execute("SELECT payee, date, amount FROM transactions WHERE account_id=? AND date >= ?",
+                          (account_id, (today - dt.timedelta(days=430)).isoformat())):
+        by_month[(_norm(t["payee"]), t["date"][:7])] += t["amount"]
+
+    def amount_for(r, when):
+        if not r["varies"]:
+            return r["usual"], False
+        if r["group"] in ("bill", "yearly"):
+            last_year = by_month.get((_norm(r["name"]), _add_months(when, -12).isoformat()[:7]))
+            if last_year:
+                return last_year, True
+        return round(statistics.mean(h["amount"] for h in r["history"][-3:])), True
+
+    end = today + dt.timedelta(days=days)
+    events = []
+    for r in rec:
+        d, seen = dt.date.fromisoformat(r["next"]), dt.date.fromisoformat(r["last"])
+        per = 365 / r["per_year"]
+        while d <= end:
+            amt, guess = amount_for(r, d)
+            if d > today:
+                events.append({"date": d.isoformat(), "name": r["name"], "amount": amt, "key": r["key"], "guess": guess})
+            elif (today - d).days <= per / 2:  # due already but not in yet (files come in later): expect it now
+                events.append({"date": (today + dt.timedelta(days=1)).isoformat(), "name": r["name"], "amount": amt,
+                               "key": r["key"], "guess": guess, "late": d.isoformat()})
+            seen, d = d, _next(r["cadence"], d, r["days"])
+    events.sort(key=lambda e: (e["date"], e["amount"]))
+    keys = {r["key"] for r in rec}
+    other = conn.execute("SELECT payee, amount FROM transactions WHERE account_id=? AND date > ? AND date <= ?",
+                         (account_id, (today - dt.timedelta(days=90)).isoformat(), today.isoformat())).fetchall()
+    out["daily_other"] = round(sum(t["amount"] for t in other if key_of(account_id, t["payee"], t["amount"]) not in keys) / 90)
+    out["events"] = events
+    return out
+
+
+# ---------------------------------------------------------------- review
+
+def review(conn, today=None):
+    """Charges worth a second look: large ones, new recurring ones, and recurring ones whose price changed."""
+    today = today or _today()
+    s = store.get_settings(conn)
+    large = int(s["review_large"]) if str(s.get("review_large") or "").isdigit() else LARGE_DEFAULT
+    times = int(s["review_times"]) if str(s.get("review_times") or "").isdigit() else TIMES_DEFAULT
+    since = (today - dt.timedelta(days=REVIEW_DAYS)).isoformat()
+    rec = find(conn, today)["items"]
+    members = {r["key"] for r in rec}
+    seen = {r["item"]: r["reviewed_at"] for r in conn.execute("SELECT * FROM review_seen")}
+    sav = store.savings_ids(conn)
+
+    usual = defaultdict(list)  # payee words -> what was spent there before the window
+    for t in conn.execute("SELECT payee, amount FROM transactions WHERE amount < 0 AND date < ? AND date >= ?",
+                          (since, (today - dt.timedelta(days=HISTORY_DAYS)).isoformat())):
+        usual[_norm(t["payee"])].append(-t["amount"])
+    items = []
+    for t in conn.execute("""SELECT t.id, t.date, t.payee, t.amount, t.account_id, t.category_id, a.name AS account,
+                                    c.name AS category, c.kind,
+                                    EXISTS (SELECT 1 FROM splits s WHERE s.transaction_id = t.id) AS split
+                               FROM transactions t JOIN accounts a ON a.id = t.account_id
+                               LEFT JOIN categories c ON c.id = t.category_id
+                              WHERE t.date >= ? AND t.amount <= -10000 AND t.hidden = 0 ORDER BY t.date DESC""", (since,)):
+        if t["kind"] in ("transfer",) or t["category_id"] in sav or key_of(t["account_id"], t["payee"], t["amount"]) in members:
+            continue
+        amt, hist = -t["amount"], usual.get(_norm(t["payee"]), [])
+        typical = round(statistics.median(hist)) if len(hist) >= 4 else None
+        over, unusual = amt >= large, bool(typical and amt >= times * typical)
+        if over or unusual:
+            items.append({"id": f"L{t['id']}", "kind": "large", "date": t["date"], "transaction_id": t["id"],
+                          "payee": t["payee"], "account": t["account"], "amount": t["amount"],
+                          "category": "Split" if t["split"] else t["category"], "usual": typical,
+                          "over": over, "unusual": unusual})
+    for r in rec:
+        if r["new"]:
+            items.append({"id": f"N{r['key']}", "kind": "new", "date": r["last"], "recurring": r})
+        if r["change"] and r["last"] >= since:  # charged at the new price lately
+            items.append({"id": f"C{r['key']}@{r['change']['since']}", "kind": "change", "date": r["change"]["since"], "recurring": r})
+    for i in items:
+        i["reviewed_at"] = seen.get(i["id"])
+    return {"items": items, "open": sum(1 for i in items if not i["reviewed_at"]), "large": large, "times": times}
+
+
+def set_seen(conn, item, seen=True):
+    if seen:
+        conn.execute("INSERT OR REPLACE INTO review_seen(item) VALUES (?)", (item,))
+    else:
+        conn.execute("DELETE FROM review_seen WHERE item=?", (item,))
+    conn.commit()
+
+
+def save_review_settings(conn, data):
+    for k in ("review_large", "review_times"):
+        if k in data:
+            v = data[k]
+            if not str(v).isdigit() or int(v) <= 0 or (k == "review_times" and int(v) > 20):
+                raise UserError("Use a whole number above zero.")
+            store.save_settings(conn, {k: str(int(v))})
+
+
+# ---------------------------------------------------------------- reports
+
+TAX_WORDS = re.compile(r"tax|deduct|hsa|fsa|charit|donat|medical", re.I)
+
+
+def _totals(conn, start, end):
+    sav = store.savings_ids(conn)
+    cats = {c["id"]: c for c in store.categories(conn)}
+    income, spend, saved, n_unc = defaultdict(int), defaultdict(int), 0, 0
+    for l in conn.execute("""SELECT l.category_id, l.amount FROM lines l JOIN accounts a ON a.id = l.account_id AND a.track_spending = 1
+                              WHERE l.date BETWEEN ? AND ?""", (start, end)):
+        c = cats.get(l["category_id"])
+        if not c:
+            n_unc += 1
+        elif l["category_id"] in sav:
+            saved -= l["amount"]
+        elif c["kind"] == "income":
+            income[l["category_id"]] += l["amount"]
+        elif c["kind"] == "expense":
+            spend[c["parent_id"] or c["id"]] -= l["amount"]
+    return {"income": dict(income), "spend": dict(spend), "saved": saved, "uncategorized": n_unc,
+            "money_in": sum(income.values()), "spent": sum(spend.values())}
+
+
+def period_report(conn, start, end):
+    """Where the money came from and went between two dates, beside the same number of days just before."""
+    start, end = store.valid_date(start), store.valid_date(end)
+    if start > end:
+        start, end = end, start
+    a, b = dt.date.fromisoformat(start), dt.date.fromisoformat(end)
+    span = (b - a).days + 1
+    prev_end, prev_start = a - dt.timedelta(days=1), a - dt.timedelta(days=span)
+    cur, prev = _totals(conn, start, end), _totals(conn, prev_start.isoformat(), prev_end.isoformat())
+    names = {c["id"]: c["name"] for c in store.categories(conn)}
+    months = max(1, round(span / 30.44))
+
+    tags = []
+    for g in conn.execute("""SELECT g.name, COUNT(DISTINCT l.transaction_id) AS n, SUM(l.amount) AS amount
+                               FROM lines l JOIN transaction_tags tt ON tt.transaction_id = l.transaction_id
+                               JOIN tags g ON g.id = tt.tag_id
+                              WHERE l.date BETWEEN ? AND ? GROUP BY g.id ORDER BY SUM(l.amount)""", (start, end)):
+        tags.append(dict(g))
+    giving_id = store.Categorizer(conn).named("giving")
+    tax = []
+    if giving_id:
+        tree = store.Tree(conn)
+        fam = tree.family(giving_id) if giving_id in tree.cats else [giving_id]
+        amt = -(conn.execute(f"""SELECT COALESCE(SUM(amount), 0) FROM lines WHERE date BETWEEN ? AND ?
+                                  AND category_id IN ({','.join('?' * len(fam))})""", [start, end] + fam).fetchone()[0])
+        n = conn.execute(f"""SELECT COUNT(DISTINCT transaction_id) FROM lines WHERE date BETWEEN ? AND ?
+                              AND category_id IN ({','.join('?' * len(fam))})""", [start, end] + fam).fetchone()[0]
+        tax.append({"label": f"{names[giving_id]} (category)", "amount": amt, "n": n, "category_id": giving_id})
+    for g in tags:
+        if TAX_WORDS.search(g["name"]):
+            tax.append({"label": f"Tagged {g['name']}", "amount": -g["amount"], "n": g["n"], "tag": g["name"]})
+
+    def rows_of(d, sign=1):
+        return sorted(({"category_id": k, "name": names.get(k, "?"), "amount": v * sign} for k, v in d.items() if v),
+                      key=lambda r: -r["amount"])
+    return {"start": start, "end": end, "days": span, "months": months,
+            "prev_start": prev_start.isoformat(), "prev_end": prev_end.isoformat(),
+            "money_in": cur["money_in"], "spent": cur["spent"], "saved": cur["saved"],
+            "left": cur["money_in"] - cur["spent"] - cur["saved"], "uncategorized": cur["uncategorized"],
+            "income": rows_of(cur["income"]), "spending": rows_of(cur["spend"]),
+            "before": {"money_in": prev["money_in"], "spent": prev["spent"], "saved": prev["saved"],
+                       "spending": {k: v for k, v in prev["spend"].items()}},
+            "tags": tags, "tax": tax}
+
+
+def report_csv(conn, start, end):
+    import csv
+    import io
+    r = period_report(conn, start, end)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    money = lambda c: f"{c / 100:.2f}"  # noqa: E731
+    w.writerow(["section", "name", "amount", "a_month", "share", "days_before"])
+    w.writerow(["period", f"{r['start']} to {r['end']}", "", "", "", f"{r['prev_start']} to {r['prev_end']}"])
+    for k, label in (("money_in", "Money in"), ("spent", "Spent"), ("saved", "Saved and invested")):
+        w.writerow(["totals", label, money(r[k]), money(r[k] / r["months"]), "", money(r["before"][k])])
+    w.writerow(["totals", "Left over", money(r["left"]), money(r["left"] / r["months"]), "", ""])
+    for x in r["income"]:
+        w.writerow(["income", x["name"], money(x["amount"]), money(x["amount"] / r["months"]), "", ""])
+    for x in r["spending"]:
+        share = f"{x['amount'] / r['spent'] * 100:.0f}%" if r["spent"] else ""
+        w.writerow(["spending", x["name"], money(x["amount"]), money(x["amount"] / r["months"]), share,
+                    money(r["before"]["spending"].get(x["category_id"], 0))])
+    for g in r["tags"]:
+        w.writerow(["tag", g["name"], money(g["amount"]), "", f"{g['n']} transactions", ""])
+    for t in r["tax"]:
+        w.writerow(["taxes", t["label"], money(t["amount"]), "", f"{t['n']} transactions", ""])
+    return buf.getvalue()
+
+
+# ---------------------------------------------------------------- statements
+
+def save_statement(conn, data, source="typed"):
+    """Record a statement's dates and balances (what's owed, for a card or loan) and check it."""
+    aid = int(data.get("account_id") or 0)
+    if not conn.execute("SELECT 1 FROM accounts WHERE id=?", (aid,)).fetchone():
+        raise UserError("Choose the account.")
+    start, end = store.valid_date(data.get("start_date")), store.valid_date(data.get("end_date"))
+    if start > end:
+        raise UserError("The statement starts after it ends.")
+    try:
+        opening, closing = int(data["opening"]), int(data["closing"])
+    except (KeyError, TypeError, ValueError):
+        raise UserError("Type both balances from the statement.")
+    conn.execute("""INSERT INTO statements(account_id, start_date, end_date, opening, closing, source) VALUES (?,?,?,?,?,?)
+                    ON CONFLICT(account_id, end_date) DO UPDATE SET start_date=excluded.start_date, opening=excluded.opening,
+                    closing=excluded.closing, source=excluded.source""", (aid, start, end, opening, closing, source))
+    conn.commit()
+    sid = conn.execute("SELECT id FROM statements WHERE account_id=? AND end_date=?", (aid, end)).fetchone()[0]
+    return check(conn, sid)
+
+
+def delete_statement(conn, sid):
+    conn.execute("DELETE FROM statements WHERE id=?", (sid,))
+    conn.commit()
+
+
+def check(conn, sid):
+    """Does a statement agree with the account's transactions? With a clue to what's missing when it doesn't."""
+    s = conn.execute("""SELECT s.*, a.name AS account, a.is_liability FROM statements s JOIN accounts a ON a.id = s.account_id
+                         WHERE s.id=?""", (sid,)).fetchone()
+    if not s:
+        raise UserError("Statement not found.")
+    s = dict(s)
+    txns = conn.execute("""SELECT original_date, amount FROM transactions WHERE account_id=? AND original_date BETWEEN ? AND ?
+                            ORDER BY original_date""", (s["account_id"], s["start_date"], s["end_date"])).fetchall()
+    flow = sum(t["amount"] for t in txns)
+    change = -flow if s["is_liability"] else flow
+    expected = s["opening"] + change
+    s.update(count=len(txns), change=change, wealthwright=expected, difference=s["closing"] - expected,
+             agrees=s["closing"] == expected, gap=None)
+    first = conn.execute("SELECT MIN(original_date) FROM transactions WHERE account_id=?", (s["account_id"],)).fetchone()[0]
+    if first and first > s["start_date"]:
+        s["history_starts"] = first
+    if not s["agrees"]:
+        dates = sorted({dt.date.fromisoformat(t["original_date"]) for t in txns})
+        start, end = dt.date.fromisoformat(s["start_date"]), dt.date.fromisoformat(s["end_date"])
+        longest, prev = (None, None, 0), start - dt.timedelta(days=1)
+        for d in dates + [end + dt.timedelta(days=1)]:
+            g = (d - prev).days - 1
+            if g > longest[2]:
+                longest = (prev + dt.timedelta(days=1), d - dt.timedelta(days=1), g)
+            prev = d
+        before = [dt.date.fromisoformat(r[0]) for r in conn.execute(
+            """SELECT DISTINCT original_date FROM transactions WHERE account_id=? AND original_date BETWEEN ? AND ?
+                ORDER BY original_date""", (s["account_id"], (start - dt.timedelta(days=120)).isoformat(), s["end_date"]))]
+        usual = statistics.median([(b - a).days for a, b in zip(before, before[1:])]) if len(before) > 3 else None
+        if usual and longest[2] >= max(5, 3 * usual):
+            s["gap"] = {"from": longest[0].isoformat(), "to": longest[1].isoformat(), "days": longest[2], "usual": usual}
+    return s
+
+
+def statement_checks(conn):
+    """Each open account that tracks spending, with its latest statement's check (or none yet)."""
+    out = []
+    for a in conn.execute("SELECT id, name, is_liability FROM accounts WHERE closed = 0 AND track_spending = 1 ORDER BY sort_order, id"):
+        latest = conn.execute("SELECT id FROM statements WHERE account_id=? ORDER BY end_date DESC LIMIT 1", (a["id"],)).fetchone()
+        n = conn.execute("SELECT COUNT(*) FROM statements WHERE account_id=?", (a["id"],)).fetchone()[0]
+        out.append({"account_id": a["id"], "account": a["name"], "is_liability": bool(a["is_liability"]),
+                    "statements": n, "latest": check(conn, latest["id"]) if latest else None})
+    return out
+
+
+def statements_for(conn, account_id):
+    return [check(conn, r["id"]) for r in conn.execute(
+        "SELECT id FROM statements WHERE account_id=? ORDER BY end_date DESC LIMIT 24", (account_id,))]

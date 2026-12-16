@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import zipfile
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
@@ -107,7 +108,11 @@ def parse(filename, raw, mapping=None, saved_mappings=None, layouts=()):
         return parse_pdf(raw, filename, layouts)
     if raw.startswith(b'{"simplefin"'):
         return parse_simplefin(raw)
+    if raw[:4] == b"PK\x03\x04":  # a zip: YNAB's plan export holds its register as a CSV inside
+        return parse_zip(raw, filename, mapping, saved_mappings, layouts)
     text = decode(raw)
+    if re.match(r"\s*!(Type|Account|Option)", text[:200], re.I):
+        return parse_qif(text)
     head = text[:2000].upper()
     if "<OFX>" in head or "OFXHEADER" in head or filename.lower().endswith((".ofx", ".qfx", ".qbo")):
         return parse_ofx(text)
@@ -293,9 +298,14 @@ def _parse_chase_card_statement(lines, filename):
         balance = {"date": closing.isoformat(), "amount": parse_amount(m.group(1))}  # what's owed, positive
     if not rows:
         warnings.append("No transactions found in this statement.")
+    sec = _section(rows, f"Credit card …{last4}" if last4 else "Chase card", last4, balance)
+    opened = re.search(r"Opening/Closing Date:?\s*(\d{1,2}/\d{1,2}/\d{2,4})", text)
+    prev = re.search(r"Previous Balance:?\s+(-?\$?-?[\d,]+\.\d{2})", text)
+    if balance and opened and prev and parse_date(opened.group(1)):
+        sec["statement"] = {"start": parse_date(opened.group(1)), "end": closing.isoformat(),
+                            "opening": parse_amount(prev.group(1)), "closing": balance["amount"]}
     return {"format": "chase_statement", "format_label": "Chase credit card statement (PDF)",
-            "needs_mapping": False, "warnings": warnings,
-            "sections": [_section(rows, f"Credit card …{last4}" if last4 else "Chase card", last4, balance)]}
+            "needs_mapping": False, "warnings": warnings, "sections": [sec]}
 
 
 _MONEY = r"-?\$-?[\d,]+\.\d{2}"
@@ -352,9 +362,13 @@ def _parse_discover_statement(lines, filename):
                         "be missing. Check this statement against Discover's.")
     if not rows:
         warnings.append("No transactions found in this statement.")
+    sec = _section(rows, f"Discover card …{last4}" if last4 else "Discover card", last4, balance)
+    period = re.search(r"(\d{2}/\d{2}/\d{4})\s*-\s*\d{2}/\d{2}/\d{4}", text)
+    if balance and prev and period:
+        sec["statement"] = {"start": parse_date(period.group(1)), "end": closing.isoformat(),
+                            "opening": parse_amount(prev.group(1)), "closing": balance["amount"]}
     return {"format": "discover_statement", "format_label": "Discover card statement (PDF)",
-            "needs_mapping": False, "warnings": warnings,
-            "sections": [_section(rows, f"Discover card …{last4}" if last4 else "Discover card", last4, balance)]}
+            "needs_mapping": False, "warnings": warnings, "sections": [sec]}
 _ALLY_TXN = re.compile(rf"^(\s*)(\d{{2}}/\d{{2}}/\d{{4}})\s*(\S.*?)\s+({_MONEY})\s+({_MONEY})\s+({_MONEY})\s*$")
 _ALLY_BAL_ROW = re.compile(rf"^\s*\d{{2}}/\d{{2}}/\d{{4}}\s+(Beginning|Ending) Balance\s+{_MONEY}\s*$", re.I)
 
@@ -384,7 +398,11 @@ def _parse_ally_statement(lines):
         if cur:
             if not cur["rows"]:
                 warnings.append(f"No transactions in {cur['name']} …{cur['last4']}.")
-            sections.append(_section(cur["rows"], f"Ally {cur['name']} …{cur['last4']}", cur["last4"], cur["balance"]))
+            sec = _section(cur["rows"], f"Ally {cur['name']} …{cur['last4']}", cur["last4"], cur["balance"])
+            if cur["balance"] and cur.get("begin"):
+                sec["statement"] = {"start": cur["begin"]["date"], "end": cur["balance"]["date"],
+                                    "opening": cur["begin"]["amount"], "closing": cur["balance"]["amount"]}
+            sections.append(sec)
 
     for n, line in enumerate(lines):
         m = re.search(r"Account Number:\s*[xX*•]*\s*(\d{4})\b", line)
@@ -399,6 +417,10 @@ def _parse_ally_statement(lines):
             cur = {"name": name, "last4": m.group(1), "rows": [], "balance": None}
             continue
         if not cur:
+            continue
+        b = re.search(rf"Beginning Balance, as of (\d{{2}}/\d{{2}}/\d{{4}})\s+({_MONEY})", line)
+        if b and not cur.get("begin"):
+            cur["begin"] = {"date": parse_date(b.group(1)), "amount": parse_amount(b.group(2))}
             continue
         b = re.search(rf"Ending Balance, as of (\d{{2}}/\d{{2}}/\d{{4}})\s+({_MONEY})", line)
         if b and not cur["balance"]:
@@ -435,6 +457,13 @@ def _read_rows(text):
 
 
 PRESETS = [
+    # Other budgeting apps' exports, for moving to Wealthwright: several accounts, their categories, tags and notes.
+    ("monarch", "Monarch export", {"date", "merchant", "category", "account", "amount"}, None),
+    ("ynab", "YNAB register", {"account", "date", "payee", "outflow", "inflow"}, None),
+    ("mint", "Mint export", {"date", "description", "amount", "transaction type", "category", "account name"}, None),
+    ("copilot", "Copilot export", {"date", "name", "amount", "category", "account"},
+     {"parent category", "account mask", "excluded", "recurring"}),
+    ("empower", "Empower export", {"date", "account", "description", "category", "tags", "amount"}, None),
     ("venmo", "Venmo statement CSV", {"id", "datetime", "amount (total)"}, None),
     ("chase_card", "Chase credit card CSV", {"transaction date", "post date", "description", "amount"}, None),
     ("chase_bank", "Chase bank account CSV", {"details", "posting date", "description", "amount"}, None),
@@ -668,6 +697,192 @@ def _parse_venmo(headers, data, filename):
                          external_id=vid, notes=(note + extra).strip()))
     balance = {"date": last_date or dt.date.today().isoformat(), "amount": ending} if ending is not None else None
     return {"sections": [_section(rows, "Venmo", balance=balance)]}
+
+
+# ---------------------------------------------------------------- other apps
+
+APP_FORMATS = ("monarch", "ynab", "mint", "copilot", "empower", "qif")
+_APP_TRANSFER = re.compile(r"\b(transfer|credit card payment|card payment)\b", re.I)
+
+
+def _tags(s):
+    return [t.strip() for t in re.split(r"[,;|]", s or "") if t.strip()]
+
+
+def _app_row(date, desc, amount, account, category, notes="", tags=(), original=""):
+    """A row from another app: the payee it settled on, and the bank's own words when it kept them."""
+    return _row(date, original or desc, amount, payee=desc or original, account_name=account or "Account",
+                category_name=category or None, notes=notes, tags=list(tags) or None,
+                hint="transfer" if category and _APP_TRANSFER.search(category) else None)
+
+
+def _app_result(rows, label):
+    return {"sections": [_section(rows, label)]}
+
+
+def _parse_monarch(headers, data, filename):
+    get, rows = _cols(headers), []
+    for r in data:
+        date, amount = parse_date(get(r, "date")), parse_amount(get(r, "amount"))
+        if date and amount is not None:
+            rows.append(_app_row(date, get(r, "merchant"), amount, get(r, "account"), get(r, "category"),
+                                 get(r, "notes"), _tags(get(r, "tags")), get(r, "original statement")))
+    return _app_result(rows, "Monarch")
+
+
+def _parse_ynab(headers, data, filename):
+    get, rows = _cols(headers), []
+    for r in data:
+        date = parse_date(get(r, "date"))
+        out, inn = parse_amount(get(r, "outflow")) or 0, parse_amount(get(r, "inflow")) or 0
+        if not date or not (out or inn):
+            continue
+        payee, cat = get(r, "payee"), get(r, "category") or get(r, "category group/category")
+        if payee.lower().startswith("transfer :"):
+            cat = "Transfer"
+        elif cat.lower().startswith("inflow") or cat.lower().startswith("ready to assign"):
+            cat = "Income"
+        flag = get(r, "flag")
+        rows.append(_app_row(date, payee, abs(inn) - abs(out), get(r, "account"), cat, get(r, "memo"),
+                             [f"{flag} flag"] if flag else ()))
+    return _app_result(rows, "YNAB")
+
+
+def _parse_mint(headers, data, filename):
+    get, rows = _cols(headers), []
+    for r in data:
+        date, amount = parse_date(get(r, "date")), parse_amount(get(r, "amount"))
+        if not date or amount is None:
+            continue
+        amount = -abs(amount) if get(r, "transaction type").lower() == "debit" else abs(amount)
+        rows.append(_app_row(date, get(r, "description"), amount, get(r, "account name"), get(r, "category"),
+                             get(r, "notes"), _tags(get(r, "labels")), get(r, "original description")))
+    return _app_result(rows, "Mint")
+
+
+def _majority_flip(rows):
+    """Apps differ on whether spending is negative. Most rows are spending, so if most are positive, flip them."""
+    plain = [r for r in rows if not r.get("hint")]
+    if plain and sum(r["amount"] > 0 for r in plain) > len(plain) / 2:
+        for r in rows:
+            r["amount"] = -r["amount"]
+        return True
+    return False
+
+
+def _parse_copilot(headers, data, filename):
+    get, rows = _cols(headers), []
+    for r in data:
+        date, amount = parse_date(get(r, "date")), parse_amount(get(r, "amount"))
+        if not date or amount is None or get(r, "status").lower() == "pending":
+            continue
+        typ = get(r, "type").lower()
+        mask = re.sub(r"\D", "", get(r, "account mask"))
+        account = get(r, "account") + (f" (…{mask[-4:]})" if mask else "")
+        cat = "Transfer" if "transfer" in typ else get(r, "category")
+        row = _app_row(date, get(r, "name"), amount, account, cat, get(r, "note"), _tags(get(r, "tags")))
+        if get(r, "excluded").lower() in ("true", "yes", "1"):
+            row["excluded"] = True  # left out of Copilot's totals: hidden here
+        row["income"] = typ == "income"
+        rows.append(row)
+    flipped = _majority_flip(rows)
+    for row in rows:  # income is money in, whichever way the file signs it
+        if row.pop("income") and row["amount"] < 0:
+            row["amount"] = -row["amount"]
+    out = _app_result(rows, "Copilot")
+    if flipped:
+        out["warnings"] = ["Copilot lists spending as positive numbers, so the signs were turned around. If purchases "
+                           "show as money in below, tick Flip signs."]
+    return out
+
+
+def _parse_empower(headers, data, filename):
+    get, rows = _cols(headers), []
+    for r in data:
+        date, amount = parse_date(get(r, "date")), parse_amount(get(r, "amount"))
+        if date and amount is not None:
+            rows.append(_app_row(date, get(r, "description"), amount, get(r, "account"), get(r, "category"),
+                                 "", _tags(get(r, "tags"))))
+    out = _app_result(rows, "Empower")
+    if _majority_flip(rows):
+        out["warnings"] = ["Most amounts in this file were positive, so they were read as spending. If purchases "
+                           "show as money in below, tick Flip signs."]
+    return out
+
+
+def parse_qif(text):
+    """Quicken's QIF: '!Account' blocks name each account; '!Type:...' starts its transactions, one per '^'.
+    D date, T or U amount, P payee, M memo, L category ('[Account]' means a transfer), N number."""
+    rows, account, cur, in_accounts, skipped = [], "Quicken", {}, False, 0
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip()
+        if not line:
+            continue
+        if line.startswith("!"):
+            low = line.lower()
+            in_accounts = low.startswith("!account")
+            if low.startswith("!type:") and any(w in low for w in ("invst", "memorized", "cat", "class")):
+                in_accounts = True  # not bank transactions: skip until the next block
+            cur = {}
+            continue
+        code, val = line[0], line[1:].strip()
+        if in_accounts:
+            if code == "N":
+                account = val
+            continue
+        if code == "^":
+            date = _qif_date(cur.get("D"))
+            amount = parse_amount(cur.get("T") or cur.get("U"))
+            if date and amount is not None:
+                cat = cur.get("L", "")
+                transfer = cat.startswith("[")
+                rows.append(_app_row(date, cur.get("P") or cur.get("M") or "Transaction", amount, account,
+                                     "Transfer" if transfer else cat.split(":")[-1] if cat else "", cur.get("M", "")))
+            elif cur:
+                skipped += 1
+            cur = {}
+        elif code in "DTUPMLN":
+            cur[code] = val
+    out = {"format": "qif", "format_label": "Quicken (QIF)", "needs_mapping": False,
+           "sections": [_section(rows, "Quicken")], "warnings": []}
+    if skipped:
+        out["warnings"].append(f"{skipped} entries had no readable date or amount and were left out.")
+    if not rows:
+        out["warnings"].append("No transactions found in this QIF file.")
+    return out
+
+
+def _qif_date(s):
+    """QIF dates: 12/25/2026, 12/25'26, 12/25/26, 2026-12-25, ' 1/ 5'26'."""
+    s = re.sub(r"\s+", "", s or "")
+    m = re.match(r"^(\d{1,2})[/-](\d{1,2})['/-](\d{2,4})$", s)
+    if m:
+        y = int(m.group(3))
+        y = y + 2000 if y < 100 and "'" in s else (y + (2000 if y < 70 else 1900) if y < 100 else y)
+        try:
+            return dt.date(y, int(m.group(1)), int(m.group(2))).isoformat()
+        except ValueError:
+            return None
+    return parse_date(s)
+
+
+def parse_zip(raw, filename, mapping=None, saved_mappings=None, layouts=()):
+    """A zip of exports (YNAB saves one): read the transaction register inside it."""
+    try:
+        z = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile:
+        return {"format": "unknown", "format_label": "Zip file", "sections": [], "needs_mapping": False,
+                "warnings": ["This zip file couldn't be opened."]}
+    names = [n for n in z.namelist() if n.lower().endswith((".csv", ".tsv", ".txt")) and not n.startswith("__MACOSX")]
+    pick = next((n for n in names if "register" in n.lower()), None) or next((n for n in names if "transaction" in n.lower()), None)
+    if not pick:
+        return {"format": "unknown", "format_label": "Zip file", "sections": [], "needs_mapping": False,
+                "warnings": ["There's no transaction file in this zip. Unzip it and drop the transactions file itself."]}
+    info = z.getinfo(pick)
+    if info.file_size > 200 * 1024 * 1024:
+        return {"format": "unknown", "format_label": "Zip file", "sections": [], "needs_mapping": False,
+                "warnings": ["The file inside this zip is too large."]}
+    return parse_csv(decode(z.read(pick)), pick, mapping, saved_mappings or {}, layouts)
 
 
 def _positions_date(filename):
