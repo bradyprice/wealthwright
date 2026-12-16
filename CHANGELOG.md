@@ -1,5 +1,9 @@
 # What's new
 
+## 0.10.1
+
+- **Recurring** now has two tabs. **Bills & subscriptions** lists everything you pay for regularly, on any account or card, most expensive first, with what it all costs a month and a year. **Cash flow** is your checking account on its own: where its balance is heading, and each paycheck, bill, transfer and card payment coming in or going out, with the balance after each.
+
 ## 0.10.0
 
 - **Recurring**, a new page: bills, subscriptions, yearly charges (a membership, a registration), paychecks and transfers, found from your transactions with nothing to set up. It shows what's coming up, what recurring bills cost a month and a year, and a chart of where your checking balance is heading over the next 30, 60 or 90 days. Something it missed? Open the transaction's details and choose **Repeats…**.

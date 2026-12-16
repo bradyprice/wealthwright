@@ -66,14 +66,20 @@ Open **Wealthwright demo** from the Start menu (or **Start demo.cmd**, or `pytho
 5. Categorize anything left over, then check Budget.
 6. **Budget → Email report…** to send the month's report (see below).
 
-## Recurring and the forecast
+## Recurring
 
-**Recurring** lists what repeats: bills and subscriptions, charges that come once or twice a year (a membership, a car registration), paychecks and transfers. Nothing to set up; it's worked out from your last two years of transactions each time you open it.
+**Recurring** is worked out from your last two years of transactions each time you open it, with nothing to set up. It has two tabs.
 
-- **Coming up in the next 30 days**, and what recurring bills cost a month and a year, with yearly ones spread out.
-- Click a row to see its last charges. A price rise shows as **Up $2.00**.
-- **Not recurring** takes something off the list (and out of the forecast); it's listed at the bottom to put back. Something missing? Open the transaction's details (⋯) and choose **Repeats…**.
-- **The forecast** starts from your checking account's latest balance and adds what's expected over the next 30, 60 or 90 days. Bills that vary, like power and water, use the same month last year; card payments use their recent average. Set **Warn me below** to the least you like to keep there; the lowest point turns red when it dips under. With more than one checking or savings account, pick which one.
+**Bills & subscriptions** is everything you pay for regularly, on any account or card: monthly bills, subscriptions, and charges that come once or twice a year (a membership, a car registration). It's sorted by what each one costs a year, most expensive first, with the totals a month and a year above, so you can decide what's worth keeping.
+
+- Click a row to see its past charges. A price rise shows as **Up $2.00**.
+- **Not recurring** takes something off both tabs; it's listed at the bottom to put back. Something missing? Open the transaction's details (⋯) and choose **Repeats…**.
+
+**Cash flow** is for keeping your checking account from running low. It shows one account (pick which, if you have more than one) over the next 30, 60 or 90 days: a chart of where its balance is heading, and each paycheck, bill, transfer and card payment coming in or going out, with the balance after each.
+
+- It starts from the account's latest balance. Bills that vary, like power and water, use the same month last year.
+- Card charges don't come out of checking one at a time: they arrive as the card payment, which uses your recent payments' average. So a subscription on a card is in its card's payment.
+- Set **Warn me below** to the least you like to keep there; the lowest point and any balance under it turn red.
 
 ## Review
 

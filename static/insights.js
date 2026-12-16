@@ -123,8 +123,6 @@ function repeatsModal(t) {
     }, 'primary')]);
 }
 
-const REC_GROUPS = [['bill', 'Bills and subscriptions'], ['yearly', 'Once or twice a year'], ['income', 'Income'], ['transfer', 'Transfers, saving and card payments']];
-
 async function setRecurring(key, status, name) {
   try {
     await api('PUT', '/api/recurring', { key, status });
@@ -134,68 +132,75 @@ async function setRecurring(key, status, name) {
   } catch (e) { fail(e); }
 }
 
-async function renderRecurring() {
-  setView(h('div', { class: 'head' }, h('h1', {}, 'Recurring')), h('p', { class: 'muted' }, 'Looking for things that repeat…'));
+const REC_TABS = [['bills', 'Bills & subscriptions'], ['cash', 'Cash flow']];
+
+async function renderRecurring(params) {
+  const tab = params && params.get('tab') === 'cash' ? 'cash' : 'bills';
+  const head = h('div', { class: 'head' }, h('h1', {}, 'Recurring'));
+  const tabs = h('div', { class: 'seg', role: 'tablist', style: 'margin-bottom:14px' }, REC_TABS.map(([t, label]) =>
+    h('button', { class: tab === t ? 'on' : '', role: 'tab', 'aria-selected': String(tab === t),
+      onclick: () => { if (t !== tab) location.hash = t === 'cash' ? '#/recurring?tab=cash' : '#/recurring'; } }, label)));
+  setView(head, tabs, h('p', { class: 'muted' }, 'Looking for things that repeat…'));
   const d = await api('GET', '/api/recurring');
-  const rec = d.items;
-  const monthly = (r) => (r.usual * r.per_year) / 12;
-  const bills = rec.filter((r) => r.group === 'bill' || r.group === 'yearly');
-  const perMonth = -bills.reduce((s, r) => s + monthly(r), 0);
-  const soon = rec.filter((r) => daysBetween(state.today, r.next) <= 30).sort((a, b) => a.next.localeCompare(b.next));
-  const subsCat = (r) => /subscri|streaming/i.test(r.category || '');
-  const subs = rec.filter((r) => subsCat(r)).sort((a, b) => monthly(a) - monthly(b));
-  const subMax = Math.max(1, ...subs.map((r) => -monthly(r)));
-  const amountCell = (r, signed = true) => h('span', { class: 'num' + (r.usual > 0 ? ' pos' : '') }, r.varies ? h('span', { class: 'muted small' }, 'about ') : null, (signed && r.usual > 0 ? '+' : '') + money(r.usual));
+  const ignored = d.ignored.length ? h('details', { class: 'card' }, h('summary', {}, h('b', {}, 'Not recurring'), h('span', { class: 'muted' }, ` ${d.ignored.length}`)),
+    h('p', { class: 'muted small' }, 'You said these don’t repeat, so they’re left out of both tabs.'),
+    h('table', { class: 'small' }, h('tbody', {}, d.ignored.map((r) => h('tr', {}, h('td', {}, r.name), h('td', { class: 'muted' }, r.account),
+      h('td', { class: 'num' }, btn('Put back', () => setRecurring(r.key, null, r.name), 'link'))))))) : null;
+  const missing = h('p', { class: 'muted small' }, 'Something missing? Open the transaction’s details (⋯ on Transactions) and choose ', h('b', {}, 'Repeats…'), '.');
+  setView(head, tabs, tab === 'cash' ? cashFlowTab(d) : billsTab(d.items), missing, ignored);
+}
 
-  const groupCard = ([g, title]) => {
-    const rs = rec.filter((r) => r.group === g);
-    if (!rs.length) return null;
-    return h('div', { class: 'card', style: 'margin-bottom:14px' }, h('h2', {}, title), h('div', { class: 'scroll' }, h('table', { class: 'rec' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'How often'), h('th', { class: 'num' }, 'Usual amount'), h('th', {}, 'Next'), h('th', { class: 'num' }, 'A year'), h('th'))),
-      h('tbody', {}, rs.map((r) => {
-        const detail = h('tr', { class: 'detail', hidden: true }, h('td', { colspan: 6 }, recurringHistory(r)));
-        const row = h('tr', { class: 'click', tabindex: 0, 'aria-expanded': 'false',
-          onclick: (e) => { if (e.target.closest('button,a')) return; detail.hidden = !detail.hidden; row.setAttribute('aria-expanded', String(!detail.hidden)); },
-          onkeydown: (e) => { if (e.key === 'Enter' && e.target === row) row.click(); } },
-        h('td', {}, h('b', {}, r.name), r.new ? h('span', { class: 'badge ok', style: 'margin-left:6px' }, 'New') : null,
-          r.change ? h('span', { class: 'badge ' + (r.change.to < r.change.from ? 'bad' : 'ok'), style: 'margin-left:6px' },
-            `${r.change.to < r.change.from === r.usual < 0 ? 'Up' : 'Down'} ${money(Math.abs(r.change.to - r.change.from))}`) : null,
-          h('div', { class: 'muted small' }, [r.account, r.category].filter(Boolean).join(' · '))),
-        h('td', {}, r.how, r.days ? h('div', { class: 'muted small' }, `the ${r.days.map(ordinal).join(' and ')}`) : null),
-        h('td', { class: 'num' }, amountCell(r, false)), h('td', {}, dayLabel(r.next)),
-        h('td', { class: 'num' }, money(r.usual * r.per_year, true)),
-        h('td', { class: 'num' }, btn('Not recurring', () => setRecurring(r.key, 'not', r.name), 'link')));
-        return [row, detail];
-      })))));
-  };
+/** Every bill and subscription, on any account, most expensive first: what you pay regularly, to decide what to keep. */
+function billsTab(rec) {
+  const yearly = (r) => -r.usual * r.per_year;
+  const bills = rec.filter((r) => r.group === 'bill' || r.group === 'yearly').sort((a, b) => yearly(b) - yearly(a));
+  if (!bills.length) {
+    return h('div', { class: 'card empty' }, h('h2', {}, 'No bills found yet'),
+      h('p', {}, 'Once a few months of transactions are in, bills and subscriptions show up here by themselves, whichever account they’re paid from.'));
+  }
+  const perYear = bills.reduce((s, r) => s + yearly(r), 0);
+  const often = bills.filter((r) => r.per_year >= 12), rare = bills.filter((r) => r.per_year < 12);
+  const sum = (rs) => rs.reduce((s, r) => s + yearly(r), 0);
+  const rows = bills.map((r) => {
+    const detail = h('tr', { class: 'detail', hidden: true }, h('td', { colspan: 6 }, recurringHistory(r)));
+    const row = h('tr', { class: 'click', tabindex: 0, 'aria-expanded': 'false',
+      onclick: (e) => { if (e.target.closest('button,a')) return; detail.hidden = !detail.hidden; row.setAttribute('aria-expanded', String(!detail.hidden)); },
+      onkeydown: (e) => { if (e.key === 'Enter' && e.target === row) row.click(); } },
+    h('td', {}, h('b', {}, r.name), r.new ? h('span', { class: 'badge ok', style: 'margin-left:6px' }, 'New') : null,
+      r.change ? h('span', { class: 'badge ' + (r.change.to < r.change.from ? 'bad' : 'ok'), style: 'margin-left:6px' },
+        `${r.change.to < r.change.from ? 'Up' : 'Down'} ${money(Math.abs(r.change.to - r.change.from))}`) : null,
+      h('div', { class: 'muted small' }, [r.account, r.category].filter(Boolean).join(' · '))),
+    h('td', {}, r.how, r.days ? h('div', { class: 'muted small' }, `the ${r.days.map(ordinal).join(' and ')}`) : null),
+    h('td', { class: 'num' }, r.varies ? h('span', { class: 'muted small' }, 'about ') : null, money(-r.usual)),
+    h('td', {}, dayLabel(r.next)),
+    h('td', { class: 'num' }, h('b', {}, money(yearly(r), true)), r.per_year !== 12 ? h('div', { class: 'muted small' }, `${money(yearly(r) / 12, true)} a month`) : null),
+    h('td', { class: 'num' }, btn('Not recurring', () => setRecurring(r.key, 'not', r.name), 'link')));
+    return [row, detail];
+  });
+  return [
+    h('p', { class: 'muted', style: 'margin-top:0' }, 'Everything you pay for regularly, on any account or card, most expensive first. Click one to see its past charges.'),
+    tiles([['A month', money(perYear / 12, true), 'with yearly ones spread out'],
+      ['A year', money(perYear, true), plural(bills.length, 'bill and subscription', 'bills and subscriptions')],
+      ['Monthly or more often', money(sum(often), true), `a year, from ${plural(often.length, 'bill')}`],
+      ['Every few months or yearly', money(sum(rare), true), `a year, from ${plural(rare.length, 'bill')}`]]),
+    h('div', { class: 'table-wrap', style: 'margin:14px 0' }, h('table', { class: 'rec' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'How often'), h('th', { class: 'num' }, 'Each time'), h('th', {}, 'Next'),
+        h('th', { class: 'num' }, 'A year'), h('th'))),
+      h('tbody', {}, rows))),
+  ];
+}
 
-  const fc = forecastCard(d.forecast);
-  setView(
-    h('div', { class: 'head' }, h('h1', {}, 'Recurring')),
-    h('p', { class: 'muted', style: 'margin-top:-8px' }, 'Found from your transactions, nothing to set up: monthly bills, yearly ones like a membership, paychecks and transfers.'),
-    fc,
-    rec.length ? [
-      h('div', { class: 'grid two' },
-        h('div', { class: 'card' }, h('h2', {}, 'Coming up in the next 30 days'),
-          soon.length ? soon.map((r) => h('div', { class: 'up-row' },
-            h('div', { class: 'datechip' }, MONTHS[dayOf(r.next).getMonth()], h('b', {}, String(dayOf(r.next).getDate()))),
-            h('div', {}, h('b', {}, r.name), r.group === 'yearly' ? h('span', { class: 'badge warn', style: 'margin-left:6px' }, 'Yearly') : null,
-              h('div', { class: 'muted small' }, `${r.account} · ${r.how}`)),
-            amountCell(r))) : h('p', { class: 'muted small' }, 'Nothing due in the next 30 days.')),
-        h('div', { class: 'card' }, h('h2', {}, 'What recurring bills cost'),
-          tiles([['A month', money(perMonth, true), plural(bills.length, 'bill and subscription', 'bills and subscriptions')],
-            ['A year', money(perMonth * 12, true), 'yearly ones included']]),
-          subs.length ? [h('h3', {}, 'Subscriptions'), subs.map((r) => h('div', { class: 'subline' },
-            h('div', {}, h('div', { class: 'small' }, r.name, h('span', { class: 'muted' }, ` · ${money(-r.usual * r.per_year, true)} a year`)),
-              h('div', { class: 'bar' }, h('i', { style: `width:${Math.max(2, (-monthly(r) / subMax) * 100)}%` }))),
-            h('div', { class: 'num small' }, `${money(-monthly(r))}/mo`)))] : null)),
-      REC_GROUPS.map(groupCard),
-    ] : h('div', { class: 'card empty' }, h('h2', {}, 'Nothing repeats yet'), h('p', {}, 'Once a few months of transactions are in, bills, subscriptions and paychecks show up here by themselves.')),
-    h('p', { class: 'muted small' }, 'Something missing? Open the transaction’s details (⋯ on Transactions) and choose ', h('b', {}, 'Repeats…'), '.'),
-    d.ignored.length ? h('details', { class: 'card' }, h('summary', {}, h('b', {}, 'Not recurring'), h('span', { class: 'muted' }, ` ${d.ignored.length}`)),
-      h('p', { class: 'muted small' }, 'You said these don’t repeat, so they’re left out of the list and the forecast.'),
-      h('table', { class: 'small' }, h('tbody', {}, d.ignored.map((r) => h('tr', {}, h('td', {}, r.name), h('td', { class: 'muted' }, r.account),
-        h('td', { class: 'num' }, btn('Put back', () => setRecurring(r.key, null, r.name), 'link'))))))) : null);
+/** One account (checking, usually): where its balance is heading, and each thing coming in or going out. */
+function cashFlowTab(d) {
+  const F = d.forecast;
+  if (!F.accounts.length) {
+    return h('div', { class: 'card empty' }, h('h2', {}, 'No checking account yet'), h('p', {}, 'Add a checking account on ', h('a', { href: '#/accounts' }, 'Accounts'), ' to see where its balance is heading.'));
+  }
+  const byKey = new Map(d.items.map((r) => [r.key, r]));
+  return [
+    h('p', { class: 'muted', style: 'margin-top:0' }, 'What comes in and goes out of one account, so it never runs low. Card charges come out of checking as the card payment, so each card’s bills are in its payment.'),
+    forecastCard(F, byKey),
+  ];
 }
 
 function recurringHistory(r) {
@@ -212,7 +217,7 @@ function recurringHistory(r) {
 
 /* ---------------------------------------------------------------- forecast */
 
-function forecastCard(F) {
+function forecastCard(F, byKey = new Map()) {
   const card = h('div', { class: 'card', style: 'margin-bottom:14px' });
   if (!F.accounts.length) return null;
   state.forecastDays = state.forecastDays || 60;
@@ -243,6 +248,9 @@ function forecastCard(F) {
   const wrap = h('div', { class: 'svgwrap' }, svg, tip);
   const byDay = new Map();
   for (const e of F.events) { if (!byDay.has(e.date)) byDay.set(e.date, []); byDay.get(e.date).push(e); }
+  const listHead = h('h2', {});
+  const listBox = h('div');
+  const listCard = h('div', { class: 'card', style: 'margin-bottom:14px' }, listHead, listBox);
 
   function points() {
     const pts = [];
@@ -269,16 +277,41 @@ function forecastCard(F) {
       [`On ${dayLabel(last.date)}`, money(last.bal, true)],
       ['Going out by then', money(out, true), 'bills, transfers and card payments']]));
     drawForecast(svg, tip, pts, minI, floor);
+    paintList(pts);
+  }
+  function paintList(pts) {
+    const rows = [];
+    for (const p of pts) {
+      let bal = p.bal - p.ev.reduce((s, e) => s + e.amount, 0);  // before this day's items, after the day's other spending
+      for (const e of p.ev) {
+        bal += e.amount;
+        const r = byKey.get(e.key);
+        rows.push(h('div', { class: 'up-row flow' },
+          h('div', { class: 'datechip' }, MONTHS[dayOf(p.date).getMonth()], h('b', {}, String(dayOf(p.date).getDate()))),
+          h('div', {}, h('b', {}, e.name),
+            r && r.group === 'yearly' ? h('span', { class: 'badge warn', style: 'margin-left:6px' }, 'Yearly') : null,
+            h('div', { class: 'muted small' }, [r && r.how, e.late ? `was due ${dayLabel(e.late)}, not in yet` : null].filter(Boolean).join(' · '))),
+          h('div', { class: 'num' }, e.guess ? h('span', { class: 'muted small' }, 'about ') : null,
+            h('span', { class: e.amount > 0 ? 'pos' : '' }, (e.amount > 0 ? '+' : '') + money(e.amount))),
+          h('div', { class: 'num small' + (bal < floor ? ' neg' : ' muted'), title: 'Balance after' }, money(bal, true)),
+          h('div', { class: 'num' }, btn('Not recurring', () => setRecurring(e.key, 'not', e.name), 'link'))));
+      }
+    }
+    listHead.textContent = `Coming in and going out, next ${state.forecastDays} days`;
+    listBox.replaceChildren(rows.length
+      ? h('div', {}, h('div', { class: 'up-row flow flowhead small muted' }, h('div'), h('div', {}, 'What'), h('div', { class: 'num' }, 'Amount'),
+        h('div', { class: 'num' }, 'Balance after'), h('div')), rows)
+      : h('p', { class: 'muted small' }, 'Nothing regular is due in these days.'));
   }
   card.append(
     h('div', { class: 'toolbar', style: 'margin-bottom:6px' }, title, h('span', { class: 'spacer' }), F.accounts.length > 1 ? acctSel : null, seg,
       h('label', { class: 'check small muted' }, 'Warn me below', floorIn)),
     tileBox, wrap,
-    h('p', { class: 'small muted', style: 'margin:6px 0 0' }, `Starts from ${name}’s balance on ${dayLabel(F.as_of)} and adds what’s expected from the lists below. `
+    h('p', { class: 'small muted', style: 'margin:6px 0 0' }, `Starts from ${name}’s balance on ${dayLabel(F.as_of)} and adds what’s listed below. `
       + 'Bills that vary, like power and water, use the same month last year; card payments use their recent average. '
       + (F.daily_other ? `Everything else comes to about ${money(F.daily_other)} a day, also included.` : '')));
   onResize(wrap, paintAll);
-  return card;
+  return [card, listCard];
 }
 
 function niceStep(range) {
