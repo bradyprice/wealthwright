@@ -155,6 +155,8 @@ def download(conn):
             state["problem"] = f"The download of version {latest['version']} didn't match what GitHub lists for it, so it was thrown away."
             return None
         os.replace(part, path)
+        for k in [k for k in _known if k[0] == str(path)]:  # a new file can share the old one's size and time: check it afresh
+            del _known[k]
     except OSError as e:
         part.unlink(missing_ok=True)
         state["problem"] = f"Couldn't download version {latest['version']} ({type(getattr(e, 'reason', None) or e).__name__})."

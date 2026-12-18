@@ -5,6 +5,7 @@ Run from anywhere: python tests/test_updates.py
 """
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import time
@@ -111,8 +112,11 @@ updates.look(c, force=True)
 path = updates.download(c)
 path.write_bytes(installer[:-1] + b"!")
 check("a file changed after downloading isn't run", updates.ready(c) is None)
+bad_time = path.stat().st_mtime_ns
 path.unlink()
 path = updates.download(c)
+os.utime(path, ns=(bad_time, bad_time))  # downloaded in the same clock tick as the bad file: same size, same time
+check("a fresh download is checked afresh, not by the bad file's checksum", updates.ready(c) == path)
 
 # installing
 started = []

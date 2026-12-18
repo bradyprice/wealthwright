@@ -1,6 +1,6 @@
 # What's new
 
-## 0.10.7
+## 0.10.8
 
 - **Put money into a bucket from the Checklist.** Each savings bucket item on the Checklist now has a **Put money in once…** button next to what to move to checking, for a bonus or gift going into that bucket.
 
