@@ -92,7 +92,9 @@ check("forecast: the Visa's dates are guessed (closes the 17th, paid the 24th fr
       (visa_card["close_day"], visa_card["due_day"], visa_card["pay_from_name"]) == (17, 24, "Everyday Checking"), visa_card)
 check("forecast: the Visa payment comes from its statement", any(e.get("card_id") == visa_card["account_id"] for e in f["events"]))
 check("forecast: not also as a recurring transfer", not any(e["name"] == "Rewards Visa Payment" for e in f["events"]))
-check("forecast: last month's statement is paid", visa_card["last"]["settled"], visa_card["last"])
+# Paid by its due date; on the days between closing and due it's still to pay.
+check("forecast: last month's statement is paid, or not due yet",
+      visa_card["last"]["settled"] or visa_card["last"]["due"] > dt.date.today().isoformat(), visa_card["last"])
 store.save_settings(dc, {"forecast_account": str(f["accounts"][1]["id"]), "forecast_floor": "50000"})
 f2 = insights.forecast(dc)
 check("forecast: the account and warning you chose", f2["account_id"] == f["accounts"][1]["id"] and f2["floor"] == 50000)
