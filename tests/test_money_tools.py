@@ -506,6 +506,36 @@ hist = insights.spending_history(sp, day)
 check("history: months before an account's first transaction are flagged", (hist["complete_from"], hist["late_account"]) == ("2026-11", "New card"),
       (hist["complete_from"], hist["late_account"]))
 
+# ---- slicing spending over time
+F = lambda **k: insights.history_filter({k2: (",".join(map(str, v)) if isinstance(v, list) else v) for k2, v in k.items()})
+total = {m["month"]: m["spent"] for m in hist["months"]}
+shop = {m["month"]: m["spent"] for m in insights.spending_history(sp, day, F(cats=[spc["Shopping"]]))["months"]}
+check("slice: one category", shop.get("2026-11") == 900000 and shop.get("2026-10") == 500, shop)
+rest = {m["month"]: m["spent"] for m in insights.spending_history(sp, day, F(cats=[spc["Shopping"]], cats_out="1"))["months"]}
+check("slice: all but a category", all(rest.get(k, 0) + shop.get(k, 0) == v for k, v in total.items()), (rest, shop))
+top = next(r for r in store.categories(sp) if r["id"] == spc["Shopping"])["parent_id"]
+if top:
+    up = {m["month"]: m["spent"] for m in insights.spending_history(sp, day, F(cats=[top]))["months"]}
+    check("slice: a parent brings its sub-categories", up.get("2026-11", 0) >= 900000, up)
+inc_all = {m["month"]: m["income"] for m in hist["months"]}
+check("slice: spending categories leave money in whole",
+      all(inc_all[m["month"]] == m["income"] for m in insights.spending_history(sp, day, F(cats=[spc["Shopping"]]))["months"]))
+h2 = insights.spending_history(sp, day, F(accts=[card2]))
+check("slice: one account, which starts the chart", {m["month"]: m["spent"] for m in h2["months"]}.get("2026-11") == 900000 and h2["complete_from"] is None,
+      (h2["complete_from"], h2["months"][-2:]))
+h3 = insights.spending_history(sp, day, F(accts=[card2], accts_out="1"))
+check("slice: all but an account, and nothing missing without it",
+      {m["month"]: m["spent"] for m in h3["months"]}.get("2026-11", 0) == total["2026-11"] - 900000 and h3["complete_from"] is None, h3["complete_from"])
+big = sp.execute("SELECT id FROM transactions WHERE amount = -900000").fetchone()["id"]
+store.set_tags(sp, big, ["remodel"])
+sp.commit()
+tid = sp.execute("SELECT id FROM tags WHERE name = 'remodel'").fetchone()["id"]
+ht = {m["month"]: m["spent"] for m in insights.spending_history(sp, day, F(tags=[tid]))["months"]}
+check("slice: a tag", ht == {"2026-11": 900000, "2026-12": 0}, ht)
+hn = {m["month"]: m["spent"] for m in insights.spending_history(sp, day, F(tags=[tid], tags_out="1"))["months"]}
+check("slice: all but a tag", hn.get("2026-11", 0) == total["2026-11"] - 900000, hn)
+check("slice: the tag list has ids", all("id" in t for t in store.tag_list(sp)))
+
 # ---- an older database gets rules.tag
 old_db = tmp / "old.db"
 store.init(str(old_db))

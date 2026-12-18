@@ -8,7 +8,7 @@ Your money, on your own computer: net worth, spending, budgets, trends, and a mo
 
 **Windows 10 or 11:** run `Wealthwright-Setup-X.Y.Z.exe` from this project's Releases page. It includes everything it needs and never asks for an administrator. Windows may say "Windows protected your PC", because the installer isn't signed yet: click **More info → Run anyway**. Then open **Wealthwright** from the Start menu. It opens in your browser; click **Quit** in its bottom left corner when you're done.
 
-**Updates come by themselves.** Once a day Wealthwright looks for a new version. When there is one, it downloads it in the background and installs it the next time you quit or open Wealthwright, or right away if you click **Update now** in the bottom left corner. Afterwards, a window shows what's new. Turn either part off under **Rules & categories → Updates**. Version 0.9.2 and earlier don't do this: run the newer installer once yourself. Your data is in `%LOCALAPPDATA%\Wealthwright`, and updating or uninstalling never touches it.
+**Updates come by themselves.** Once a day Wealthwright looks for a new version. When there is one, it downloads it in the background and installs it the next time you quit or open Wealthwright, or right away if you click **Update now** in the bottom left corner. Afterwards, a window shows what's new. Turn either part off under **Settings → Updates**. Version 0.9.2 and earlier don't do this: run the newer installer once yourself. Your data is in `%LOCALAPPDATA%\Wealthwright`, and updating or uninstalling never touches it.
 
 **Want a look first?** Open **Wealthwright demo** from the Start menu.
 
@@ -31,7 +31,7 @@ Run Wealthwright on one computer at a time when the file is synced.
 
 ### Backups
 
-Wealthwright copies your data every day while it's open, keeps the last 30 days, and makes an extra copy before a new version first opens your data. Those copies are on the same computer, so also pick a second folder under **Rules & categories → Your data**: a personal cloud folder, or another drive. It offers your personal OneDrive, Google Drive or Dropbox if it finds one. The second folder also gets a `finance-latest.db`, refreshed every half hour while you're making changes and when you quit.
+Wealthwright copies your data every day while it's open, keeps the last 30 days, and makes an extra copy before a new version first opens your data. Those copies are on the same computer, so also pick a second folder under **Settings → Your data**: a personal cloud folder, or another drive. It offers your personal OneDrive, Google Drive or Dropbox if it finds one. The second folder also gets a `finance-latest.db`, refreshed every half hour while you're making changes and when you quit.
 
 **To go back to a backup:** quit Wealthwright, copy the backup you want into the data folder, and rename it to `finance.db`, replacing the one there. On a new computer, install Wealthwright, open it once, quit, and do the same with `finance-latest.db`.
 
@@ -49,7 +49,7 @@ Your data stays put unless you turn something on. There are no analytics, and no
 
 ## First-time setup (about 20 minutes)
 
-The first time you open Wealthwright, a guide walks you through it: your accounts, your transactions (and teaching it a bank it doesn't know), sorting your usual shops, rules, budgets from what you really spend, whether you want the report emailed automatically, and what the dashboard shows. Skip any step and come back later; the dashboard shows what's left until you finish or hide it. Open it again any time from **Rules & categories → Open the setup guide**.
+The first time you open Wealthwright, a guide walks you through it: your accounts, your transactions (and teaching it a bank it doesn't know), sorting your usual shops, rules, budgets from what you really spend, whether you want the report emailed automatically, and what the dashboard shows. Skip any step and come back later; the dashboard shows what's left until you finish or hide it. Open it again any time from **Settings → Open the setup guide**.
 
 Tip: on an account's **History** you can paste past month-end balances (`2025-10-31, 12500.00`, one per line), so the net worth chart starts with some history.
 
@@ -59,14 +59,14 @@ Open **Wealthwright demo** from the Start menu (or **Start demo.cmd**, or `pytho
 
 ## Finding your way around
 
-The sidebar is grouped by when you'd use each page: **Every week** (Dashboard, Import, Transactions, Review, Accounts, Checklist), **Planning** (Budget, Recurring), **Looking back** (Reports) and **Setup** (Rules & categories, Customize). **Go to…** at the top, or **Ctrl+K** from anywhere, lists every page with what it's for and a suggested routine; type to find one ("bills", "taxes", "balances") and press Enter.
+The sidebar is grouped by when you'd use each page: **Every week** (Dashboard, Import, Transactions, Accounts, Checklist), **Planning** (Budget, Recurring), **Looking back** (Reports) and **Setup** (Rules & categories, Customize, Settings). **Go to…** at the top, or **Ctrl+K** from anywhere, lists every page with what it's for and a suggested routine; type to find one ("bills", "taxes") and press Enter. It also does things: type "balances" for **Update balances**.
 
 ## Monthly routine (about 10 minutes)
 
 1. Open Wealthwright, go to **Import**, and expand **This month's downloads**. It lists every account, marks the ones that are due, and links to each site.
 2. On each site, download the month's activity: QFX/OFX (Quicken) where offered, the statement CSV for Venmo, and the **Positions** CSV for Fidelity. You don't need to do anything with the files.
 3. Switch back to Wealthwright. Files in your Downloads folder import themselves (see below).
-4. **Update balances** for accounts without files, such as a 401(k) or a 529.
+4. **Update balances** for accounts without files, such as a 401(k) or a 529: from the checklist item, **Go to…**, Accounts or the Dashboard. Balances over a week old come first; ones updated lately (usually by an import) are folded away.
 5. Categorize anything left over, marking anything that repeats as recurring (⋯ → **Repeats…**), then check Budget.
 6. **Budget → Email report…** to send the month's report (see below).
 
@@ -94,7 +94,7 @@ The sidebar is grouped by when you'd use each page: **Every week** (Dashboard, I
 
 ## Review
 
-**Review** keeps charges from the last 60 days worth a second look until you've seen them: large ones (over $500, or 3 times what's usual at that shop; change both at the top), new subscriptions, and recurring charges whose price changed. **Looks fine** moves one to Reviewed; **Move back** returns it. The sidebar shows how many are waiting. Nothing is emailed.
+**Review**, on Transactions (its button, or the Dashboard notice), keeps charges from the last 60 days worth a second look until you've seen them: large ones (over $500, or 3 times what's usual at that shop; change both at the top), new subscriptions, and recurring charges whose price changed. **Looks fine** moves one to Reviewed; **Move back** returns it. The Transactions badge in the sidebar counts these and returns still to review. Nothing is emailed.
 
 ## Tags
 
@@ -108,7 +108,7 @@ Tags are labels that cut across categories: a trip, a project, Tax-deductible, H
 
 **Reports** covers any stretch of time: this year, last year, the last 12 months, or your own dates. It shows money in, spent, saved and invested, and left over (each beside the same number of days just before); a chart of where the money went; spending by category with a monthly average and its share; income; a **For taxes** list (your Giving category and tags such as Tax-deductible or HSA); and totals by tag. Every line opens its transactions, and so does each band of the chart. **Save as CSV** or **Print or save as PDF**.
 
-**Spending over time**, also on Reports, is every month you have, with a 12-month average line and a row per year (spent a month, the change from the year before, and spending as a share of money in), so spending that creeps up over the years shows. Click a month to see its report. If an account's transactions start later than the others, the months before are drawn paler and left out of the comparisons, since they're missing that account's spending; importing its older history fills them in.
+**Spending over time**, also on Reports, is every month you have, with a 12-month average line and a row per year (spent a month, the change from the year before, and spending as a share of money in), so spending that creeps up over the years shows. Slice it however you like: pick categories, accounts or tags (only those, or all except them), switch between **Spent** and **Money in**, show months, quarters or years, and start from any year. Picking only spending categories leaves money in whole, so the share-of-money-in column still means something. Click a bar to see its report. If an account's transactions start later than the others, the months before are drawn paler and left out of the comparisons, since they're missing that account's spending; importing its older history fills them in.
 
 Spending here is what was actually spent, including from savings buckets, and savings categories show as Saved and invested.
 
@@ -256,11 +256,11 @@ A credit card payment shows up twice: money out of checking and a payment into t
 
 ## Monthly report email
 
-**Budget → Email report…** (or **Rules & categories → Monthly report**) shows a preview, headed with your household's name: spending vs. budget, what went over, each category and its sub-categories, income, savings, and the biggest purchases. Add a note if you like, enter who it goes to (saved for next month), and click **Send now**.
+**Budget → Email report…** (or **Reports → Emailed report**) shows a preview, headed with your household's name: spending vs. budget, what went over, each category and its sub-categories, income, savings, and the biggest purchases. Add a note if you like, enter who it goes to (saved for next month), and click **Send now**.
 
 ### Connect Gmail (once)
 
-The setup guide's report step asks whether you want it sent automatically and does all of this with you. The same settings are under **Rules & categories → Monthly report**.
+The setup guide's report step asks whether you want it sent automatically and does all of this with you. The same settings are on **Reports → Emailed report**.
 
 **Quickest, about 3 minutes: an app password.** Turn on 2-Step Verification for your Google account, make an [app password](https://myaccount.google.com/apppasswords) named Wealthwright, and paste it in. Google doesn't limit what an app password can do, so don't share it; Wealthwright only uses it to send. Some accounts don't offer app passwords. Those use Google sign-in:
 
@@ -271,7 +271,7 @@ The setup guide's report step asks whether you want it sent automatically and do
 3. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) → **Get started**. App name: Wealthwright. Support and contact email: your Gmail. Audience: **External**.
 4. On [Audience](https://console.cloud.google.com/auth/audience), click **Publish app**. While an app is in "Testing", Google signs it out every 7 days, which would stop the automatic email. Publishing doesn't make anything public: nobody can use it without your Client ID and secret.
 5. On [Clients](https://console.cloud.google.com/auth/clients/create), create a client of type **Desktop app** named Wealthwright. Copy the Client ID and Client secret (or download the JSON).
-6. In Wealthwright, **Rules & categories → Monthly report**, paste them in and click **Sign in with Google**. Google will warn that it "hasn't verified this app". That's expected for your own private app: click **Advanced → Go to Wealthwright**, tick **Send email on your behalf**, and continue. You land back in Wealthwright, connected.
+6. In Wealthwright, **Reports → Emailed report**, paste them in and click **Sign in with Google**. Google will warn that it "hasn't verified this app". That's expected for your own private app: click **Advanced → Go to Wealthwright**, tick **Send email on your behalf**, and continue. You land back in Wealthwright, connected.
 
 The sign-in is kept in Windows Credential Manager (as "Wealthwright Google sign-in"), not in Wealthwright's data file or its backups. **Disconnect** removes it and cancels it at Google. You can also remove Wealthwright at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
 
@@ -341,7 +341,7 @@ Menu names change from time to time. If a CSV isn't recognized, Wealthwright sho
 | `packaging/` | The Windows installer |
 | `data/finance.db` | Your data, when run from source (created on first run; ignored by git) |
 
-Export everything any time from **Rules & categories → Export all transactions (CSV)**. You can also open `finance.db` in any SQLite tool. The `lines` view has one row per amount that counts in reports, with split transactions broken out and hidden ones left out.
+Export everything any time from **Settings → Export all transactions (CSV)**. You can also open `finance.db` in any SQLite tool. The `lines` view has one row per amount that counts in reports, with split transactions broken out and hidden ones left out.
 
 ## License
 

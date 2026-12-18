@@ -647,7 +647,7 @@ const SETUP = {
     const pick = h('div', { class: 'card', style: 'display:grid; gap:10px; margin-bottom:14px' }, [
       ['auto', 'Yes, send it by itself', 'Takes a few minutes to set up here, once. Needs a Gmail account.'],
       ['self', 'Yes, but I’ll send it myself', 'Wealthwright writes the email and you press send. Works with any email.'],
-      ['no', 'No, thanks', 'You can turn it on later under Rules & categories.'],
+      ['no', 'No, thanks', 'You can turn it on later on Reports → Emailed report.'],
     ].map(([v, label, text]) => h('label', { class: 'check', style: 'align-items:flex-start' }, h('input', { type: 'radio', name: 'report-choice', value: v, checked: choice === v, onchange: () => { choice = v; paint(); } }),
       h('span', {}, h('b', {}, label), h('div', { class: 'muted small' }, text)))));
     paint();

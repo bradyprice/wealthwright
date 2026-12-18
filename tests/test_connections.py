@@ -265,7 +265,7 @@ csv = base64.b64encode(b"Posted,Payee,Amount\n01/05/2026,ROBIN SMITH,-5.00\n").d
 code, r = http("POST", "/api/bank-layouts/mask", {"filename": "a.csv", "content": csv})
 check("the page can mask a file", code == 200 and "ROBIN" not in r["text"] and "Payee" in r["text"], r)
 app.mailer.start_google = lambda *a: "https://accounts.example"
-for back, page in (("setup", "/#/setup?step=report&amp;gmail="), ("", "/#/settings?gmail="), ("https://evil.example", "/#/settings?gmail=")):
+for back, page in (("setup", "/#/setup?step=report&amp;gmail="), ("", "/#/reports?tab=email&amp;gmail="), ("https://evil.example", "/#/reports?tab=email&amp;gmail=")):
     app.report_google_start(None, {}, {"back": back})
     out = app.report_google_done(store.connect(db), {"state": "x", "error": "access_denied"}, {})
     out = next(v for v in vars(out).values() if isinstance(v, bytes)).decode()

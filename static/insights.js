@@ -488,11 +488,12 @@ async function refreshReviewBadge() {
   paintReviewBadge();
 }
 function paintReviewBadge() {
-  navBadge('review', state.reviewPending, `${plural(state.reviewPending || 0, 'charge')} to look at`);
+  paintReturnsBadge();  // Review lives under Transactions: its count is in that badge
 }
 
 async function renderReview() {
-  setView(h('div', { class: 'head' }, h('h1', {}, 'Review')), h('p', { class: 'muted' }, 'Looking…'));
+  const head = h('div', { class: 'head' }, h('h1', {}, 'Review'), h('span', { class: 'spacer' }), h('a', { href: '#/transactions' }, '← Transactions'));
+  setView(head.cloneNode(true), h('p', { class: 'muted' }, 'Looking…'));
   const d = await api('GET', '/api/review');
   state.reviewPending = d.open;
   paintReviewBadge();
@@ -550,7 +551,7 @@ async function renderReview() {
       xs.length ? xs.map(itemEl) : h('p', { class: 'muted small', style: 'margin:0' }, empty));
   };
   setView(
-    h('div', { class: 'head' }, h('h1', {}, 'Review')),
+    head,
     h('p', { class: 'muted', style: 'margin-top:-8px' }, 'Charges from the last 60 days worth a second look, kept here until you’ve seen them. Nothing is emailed.'),
     h('div', { class: 'card toolbar', style: 'padding:10px 14px' }, h('span', { class: 'small' }, 'Flag any charge over $'), large,
       h('span', { class: 'small' }, 'or at least'), times, h('span', { class: 'small' }, 'times what’s usual at that shop')),
@@ -571,15 +572,29 @@ function reportRange() {
   return [r.start || `${y}-01-01`, r.end || state.today, null];
 }
 
-const REPORT_TABS = [['summary', 'Summary'], ['months', 'Month by month']];
+const REPORT_TABS = [['summary', 'Summary'], ['months', 'Month by month'], ['email', 'Emailed report']];
 function reportTabs(tab) {
   return h('div', { class: 'seg noprint', role: 'tablist', style: 'margin-bottom:14px' }, REPORT_TABS.map(([t, label]) =>
     h('button', { class: tab === t ? 'on' : '', role: 'tab', 'aria-selected': String(tab === t),
-      onclick: () => { if (t !== tab) location.hash = t === 'months' ? '#/reports?tab=months' : '#/reports'; } }, label)));
+      onclick: () => { if (t !== tab) location.hash = t === 'summary' ? '#/reports' : `#/reports?tab=${t}`; } }, label)));
+}
+
+/** Reports → Emailed report: who the monthly report goes to, how it's sent, and whether it sends itself. */
+async function renderEmailTab(params) {
+  const gmail = params.get('gmail');
+  if (gmail) {  // back from Google sign-in
+    history.replaceState(null, '', '#/reports?tab=email');
+    gmail === 'connected' ? toast('Gmail connected. Reports will come from your address.') : toast(gmail, { error: true, timeout: 12000 });
+  }
+  const settings = await api('GET', '/api/settings').catch(() => ({}));
+  setView(h('div', { class: 'head' }, h('h1', {}, 'Reports')), reportTabs('email'),
+    h('p', { class: 'muted', style: 'margin-top:0' }, 'A month’s report by email: spending against the budget, what went over, income, savings and the biggest purchases.'),
+    reportCard(settings));
 }
 
 async function renderReports(params) {
   if (params.get('tab') === 'months') return renderTrends([h('div', { class: 'head' }, h('h1', {}, 'Reports')), reportTabs('months')]);
+  if (params.get('tab') === 'email') return renderEmailTab(params);
   state.report = state.report || { range: 'year' };
   if (params.get('start') || params.get('end')) {
     Object.assign(state.report, { range: 'custom', start: params.get('start') || '', end: params.get('end') || '' });
@@ -648,122 +663,203 @@ async function renderReports(params) {
 
 const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
 
-/** Spending month by month, all the time there is, with a running average and a line per year: is it creeping up? */
+/** Spending over time, all the time there is: sliced by category, account and tag, by month, quarter or year,
+ * spent or money in, with a running average and a line per year. Is it creeping up? */
+const HIST_DEFAULT = { cats: [], cats_out: false, accts: [], accts_out: false, tags: [], tags_out: false, show: 'spent', by: 'month', from: '' };
+const histFiltered = (v) => v.cats.length || v.accts.length || v.tags.length;
+
 function historyCard(d) {
-  const H = d.history;
-  if (!H || H.months.length < 2) return null;
-  const ms = H.months, today = H.today, cur = today.slice(0, 7);
-  const done = ms.filter((m) => m.month < cur);  // whole months only, for the averages
-  const span = done.length >= 15 ? 12 : 3;
-  const avg = new Map();
-  done.forEach((m, i) => {
-    if (i < span - 1) return;
-    const w = done.slice(i - span + 1, i + 1);
-    avg.set(m.month, w.reduce((a, x) => a + x.spent, 0) / span);
-  });
-  // The last 12 whole months beside the 12 before them.
-  let headline = null;
-  if (done.length >= 24) {
-    const sum = (a) => a.reduce((s, x) => s + x.spent, 0) / a.length;
-    const last = sum(done.slice(-12)), before = sum(done.slice(-24, -12));
-    const p = Math.round(((last - before) / before) * 100);
-    const shaky = H.complete_from && done[done.length - 24].month < H.complete_from;
-    headline = h('p', { style: 'margin:0 0 10px' }, 'The last 12 months: ', h('b', {}, `${money(last, true)} a month`), ', ',
-      h('b', { class: p > 0 ? 'neg' : 'pos' }, p === 0 ? 'the same as' : `${Math.abs(p)}% ${p > 0 ? 'more' : 'less'} than`),
-      ` the 12 months before (${money(before, true)} a month)${shaky ? ', though some of those months are missing an account' : ''}.`);
-  }
-  const svg = svgEl('svg', { width: '100%', role: 'img', 'aria-label': 'Spending each month' });
-  const tip = h('div', { class: 'tip', role: 'status' });
-  const wrap = h('div', { class: 'svgwrap' }, svg, tip);
-  const pick = (m) => {
-    const [y, mo] = m.split('-').map(Number);
-    Object.assign(state.report, { range: 'custom', start: `${m}-01`, end: `${m}-${String(new Date(y, mo, 0).getDate()).padStart(2, '0')}` });
-    render();
+  if (!d.history || d.history.months.length < 2) return null;
+  const v = state.histView = state.histView || { ...HIST_DEFAULT };
+  const body = h('div');
+  let H = d.history, seq = 0;
+  const load = async () => {
+    const mine = ++seq;
+    if (!histFiltered(v)) { H = d.history; return paint(); }
+    body.style.opacity = '.5';
+    try {
+      const q = new URLSearchParams({ cats: v.cats.join(','), cats_out: v.cats_out ? 1 : 0, accts: v.accts.join(','), accts_out: v.accts_out ? 1 : 0,
+        tags: v.tags.join(','), tags_out: v.tags_out ? 1 : 0 });
+      const r = await api('GET', '/api/reports/history?' + q);
+      if (mine !== seq) return;
+      H = r;
+      paint();
+    } catch (e) { fail(e); } finally { if (mine === seq) body.style.opacity = ''; }
   };
-  onResize(wrap, () => drawHistory(svg, tip, H, avg, [d.start.slice(0, 7), d.end.slice(0, 7)], pick));
-  const swatch = (style) => h('span', { style: `display:inline-block;width:14px;height:10px;margin-right:6px;vertical-align:middle;${style}` });
-  const years = H.years.filter((y) => y.months >= 0.5);
-  const yearRows = years.map((y, i) => {
-    const prev = years[i - 1], a = y.spent / y.months;
-    const short = H.complete_from && y.from < H.complete_from;
-    // Only beside a year with a few months in it and every account (a month or two says little).
-    const fair = prev && prev.months >= 3 && !(H.complete_from && prev.from < H.complete_from);
-    const ch = fair ? Math.round(((a - prev.spent / prev.months) / (prev.spent / prev.months)) * 100) : null;
-    const partial = y.from !== `${y.year}-01` ? `from ${MONTHS[Number(y.from.slice(5)) - 1]}` : y.so_far ? 'so far' : '';
-    return h('tr', {},
-      h('td', {}, String(y.year), partial ? h('span', { class: 'muted small' }, ` (${partial})`) : null, short ? h('div', { class: 'muted small' }, `missing some of ${H.late_account}`) : null),
-      h('td', { class: 'num' }, money(y.spent, true)), h('td', { class: 'num' }, h('b', {}, money(a, true))),
-      h('td', { class: 'num' }, ch == null ? '' : h('span', { class: ch > 0 ? 'neg' : 'pos' }, `${ch > 0 ? '+' : ch < 0 ? '−' : ''}${Math.abs(ch)}%`)),
-      h('td', { class: 'num' }, money(y.income / y.months, true)),
-      h('td', { class: 'num' }, y.income ? `${Math.round((y.spent / y.income) * 100)}%` : ''));
+  const segs = (label, key, choices) => h('div', { class: 'seg', role: 'group', 'aria-label': label }, choices.map(([k, t]) => {
+    const b = h('button', { class: v[key] === k ? 'on' : '', 'aria-pressed': String(v[key] === k), onclick: () => {
+      v[key] = k;
+      b.parentNode.querySelectorAll('button').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
+      paint();
+    } }, t);
+    return b;
+  }));
+  const catItems = [];
+  for (const t of catTree().filter((c) => c.kind === 'expense' || c.kind === 'income')) {
+    catItems.push({ value: t.id, label: t.name + (t.kind === 'income' ? ' (money in)' : ''), top: t.kids.length > 0 });
+    for (const k of t.kids) catItems.push({ value: k.id, label: k.name, parent: t.id, parentLabel: t.name });
+  }
+  const picker = (noun, items, key) => multiPicker({ noun, items, values: v[key], exclude: v[key + '_out'],
+    onchange: (vals, ex) => { v[key] = vals.map(Number); v[key + '_out'] = ex; load(); } });
+  const tagSlot = h('span');
+  loadTags(true).then((list) => {
+    if (list.length && list[0].id != null) tagSlot.replaceChildren(picker('tags', list.map((t) => ({ value: t.id, label: t.name })), 'tags'));
   });
-  return h('div', { class: 'card', style: 'margin-bottom:14px' },
-    h('h2', {}, 'Spending over time'),
-    headline,
-    wrap,
-    h('div', { class: 'small muted', style: 'margin:8px 0 12px;display:flex;gap:16px;flex-wrap:wrap' },
-      h('span', {}, swatch('background:var(--chart-2);opacity:.55;border-radius:2px'), 'Each month'),
-      h('span', {}, swatch('border-top:2px solid var(--text);height:0'), `${span}-month average`),
-      h('span', { class: 'noprint' }, 'Click a month to see its report.')),
-    H.complete_from ? h('p', { class: 'small muted', style: 'margin:0 0 12px' },
-      `${H.late_account}’s transactions start in ${monthName(H.complete_from)}, so the paler months before that are missing its spending (unless it’s new). Import its older history to fill them in.`) : null,
-    h('div', { class: 'scroll' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'Year'), h('th', { class: 'num' }, 'Spent'), h('th', { class: 'num' }, 'A month'),
-        h('th', { class: 'num' }, 'vs. year before'), h('th', { class: 'num' }, 'Money in a month'), h('th', { class: 'num' }, 'Spent of money in'))),
-      h('tbody', {}, yearRows))),
-    h('p', { class: 'small muted', style: 'margin:8px 0 0' }, 'Spending as on the rest of this page: what was actually spent, without savings categories, transfers or hidden transactions. A part year is compared a month at a time.'));
+  const fromSel = h('select', { 'aria-label': 'Starting', onchange: () => { v.from = fromSel.value; paint(); } });
+  const reset = h('button', { class: 'link', onclick: () => { state.histView = { ...HIST_DEFAULT }; render(); } }, 'Reset');
+  const controls = h('div', { class: 'toolbar', style: 'margin:0 0 12px;gap:8px;flex-wrap:wrap' },
+    picker('categories', catItems, 'cats'),
+    picker('accounts', state.accounts.filter((a) => a.track_spending !== 0).map((a) => ({ value: a.id, label: a.name + (a.closed ? ' (closed)' : '') })), 'accts'),
+    tagSlot,
+    segs('Show', 'show', [['spent', 'Spent'], ['income', 'Money in']]),
+    segs('Each bar', 'by', [['month', 'Months'], ['quarter', 'Quarters'], ['year', 'Years']]),
+    fromSel, reset);
+
+  function paint() {
+    const years = [...new Set(H.months.map((m) => m.month.slice(0, 4)))];
+    if (v.from && !years.includes(v.from)) v.from = '';
+    fromSel.replaceChildren(h('option', { value: '' }, 'All time'), years.slice(0, -1).map((y) => h('option', { value: y }, `Since ${y}`)));
+    fromSel.value = v.from;
+    reset.style.display = !histFiltered(v) && v.show === 'spent' && v.by === 'month' && !v.from ? 'none' : '';
+    const cur = H.today.slice(0, 7), key = v.show, word = key === 'spent' ? 'Spent' : 'Money in';
+    const ms = H.months.filter((m) => !v.from || m.month >= `${v.from}-01`);
+    if (!ms.length || !ms.some((m) => m[key])) {
+      return fill(body, h('p', { class: 'muted' }, histFiltered(v) ? 'Nothing matches these choices.' : 'Nothing yet.'));
+    }
+    // Bars: months, or quarters and years added up from them. A part one (this one so far, or the first) is pale.
+    const size = { month: 1, quarter: 3, year: 12 }[v.by];
+    const groupOf = (m) => (v.by === 'month' ? m : v.by === 'year' ? m.slice(0, 4) : `${m.slice(0, 4)} Q${Math.ceil(Number(m.slice(5)) / 3)}`);
+    const bars = [];
+    for (const m of ms) {
+      const g = groupOf(m.month);
+      let b = bars[bars.length - 1];
+      if (!b || b.key !== g) bars.push(b = { key: g, first: m.month, last: m.month, n: 0, spent: 0, income: 0 });
+      b.last = m.month; b.n += 1; b.spent += m.spent; b.income += m.income;
+    }
+    for (const b of bars) {
+      b.v = b[key];
+      b.now = b.last === cur;
+      b.part = b.n < size || b.now;
+      b.short = !!(H.complete_from && b.first < H.complete_from);
+      b.name = v.by === 'month' ? monthName(b.key) : b.key;
+    }
+    // A running average over whole bars: 12 months (3 while there's little), or 4 quarters.
+    const done = bars.filter((b) => !b.part);
+    const span = v.by === 'month' ? (done.length >= 15 ? 12 : 3) : v.by === 'quarter' ? 4 : 0;
+    const avg = new Map();
+    if (span) done.forEach((b, i) => { if (i >= span - 1) avg.set(b.key, done.slice(i - span + 1, i + 1).reduce((a, x) => a + x.v, 0) / span); });
+    // The last 12 whole months beside the 12 before them.
+    const whole = ms.filter((m) => m.month < cur);
+    let headline = null;
+    if (whole.length >= 24) {
+      const per = (a) => a.reduce((s, x) => s + x[key], 0) / a.length;
+      const last = per(whole.slice(-12)), before = per(whole.slice(-24, -12));
+      const p = before ? Math.round(((last - before) / before) * 100) : 0;
+      const bad = key === 'spent' ? p > 0 : p < 0;
+      const shaky = H.complete_from && whole[whole.length - 24].month < H.complete_from;
+      headline = h('p', { style: 'margin:0 0 10px' }, `${word}, the last 12 months: `, h('b', {}, `${money(last, true)} a month`), ', ',
+        h('b', { class: p === 0 ? '' : bad ? 'neg' : 'pos' }, p === 0 ? 'the same as' : `${Math.abs(p)}% ${p > 0 ? 'more' : 'less'} than`),
+        ` the 12 months before (${money(before, true)} a month)${shaky ? ', though some of those months are missing an account' : ''}.`);
+    }
+    const svg = svgEl('svg', { width: '100%', role: 'img', 'aria-label': `${word} each ${v.by}` });
+    const tip = h('div', { class: 'tip', role: 'status' });
+    const wrap = h('div', { class: 'svgwrap' }, svg, tip);
+    const pick = (b) => {
+      const [y, mo] = b.last.split('-').map(Number);
+      Object.assign(state.report, { range: 'custom', start: `${b.first}-01`, end: `${b.last}-${String(new Date(y, mo, 0).getDate()).padStart(2, '0')}` });
+      render();
+    };
+    const swatch = (style) => h('span', { style: `display:inline-block;width:14px;height:10px;margin-right:6px;vertical-align:middle;${style}` });
+    const yrs = H.years.filter((y) => y.months >= 0.5 && (!v.from || String(y.year) >= v.from));
+    const yearRows = yrs.map((y, i) => {
+      const prev = yrs[i - 1], a = y.spent / y.months;
+      const short = H.complete_from && y.from < H.complete_from;
+      // Only beside a year with a few months in it and every account (a month or two says little).
+      const fair = prev && prev.months >= 3 && prev.spent && !(H.complete_from && prev.from < H.complete_from);
+      const ch = fair ? Math.round(((a - prev.spent / prev.months) / (prev.spent / prev.months)) * 100) : null;
+      const partial = y.from !== `${y.year}-01` ? `from ${MONTHS[Number(y.from.slice(5)) - 1]}` : y.so_far ? 'so far' : '';
+      return h('tr', {},
+        h('td', {}, String(y.year), partial ? h('span', { class: 'muted small' }, ` (${partial})`) : null, short ? h('div', { class: 'muted small' }, `missing some of ${H.late_account}`) : null),
+        h('td', { class: 'num' }, money(y.spent, true)), h('td', { class: 'num' }, h('b', {}, money(a, true))),
+        h('td', { class: 'num' }, ch == null ? '' : h('span', { class: ch > 0 ? 'neg' : 'pos' }, `${ch > 0 ? '+' : ch < 0 ? '−' : ''}${Math.abs(ch)}%`)),
+        h('td', { class: 'num' }, money(y.income / y.months, true)),
+        h('td', { class: 'num' }, y.income ? `${Math.round((y.spent / y.income) * 100)}%` : ''));
+    });
+    fill(body, headline, wrap,
+      h('div', { class: 'small muted', style: 'margin:8px 0 12px;display:flex;gap:16px;flex-wrap:wrap' },
+        h('span', {}, swatch(`background:var(--chart-${key === 'spent' ? 2 : 1});opacity:.55;border-radius:2px`), `${word} each ${v.by}`),
+        avg.size ? h('span', {}, swatch('border-top:2px solid var(--text);height:0'), v.by === 'month' ? `${span}-month average` : '4-quarter average') : null,
+        bars.some((b) => b.part) ? h('span', {}, swatch(`background:var(--chart-${key === 'spent' ? 2 : 1});opacity:.22;border-radius:2px`), `part of a ${v.by}`) : null,
+        h('span', { class: 'noprint' }, `Click a ${v.by} to see its report.`)),
+      H.complete_from && ms[0].month < H.complete_from ? h('p', { class: 'small muted', style: 'margin:0 0 12px' },
+        `${H.late_account}’s transactions start in ${monthName(H.complete_from)}, so the paler bars before that are missing its spending (unless it’s new). Import its older history to fill them in.`) : null,
+      h('div', { class: 'scroll' }, h('table', {},
+        h('thead', {}, h('tr', {}, h('th', {}, 'Year'), h('th', { class: 'num' }, 'Spent'), h('th', { class: 'num' }, 'A month'),
+          h('th', { class: 'num' }, 'vs. year before'), h('th', { class: 'num' }, 'Money in a month'), h('th', { class: 'num' }, 'Spent of money in'))),
+        h('tbody', {}, yearRows))),
+      h('p', { class: 'small muted', style: 'margin:8px 0 0' }, 'Counted as on the rest of this page: what was actually spent, without savings categories (unless you pick one), transfers or hidden transactions. Picking only spending categories leaves money in whole. A part year is compared a month at a time.'));
+    onResize(wrap, () => drawHistory(svg, tip, bars, avg, { key, by: v.by, late: H.late_account, sel: [d.start.slice(0, 7), d.end.slice(0, 7)], pick }));
+  }
+  if (histFiltered(v)) load(); else paint();
+  return h('div', { class: 'card', style: 'margin-bottom:14px' }, h('h2', {}, 'Spending over time'), controls, body);
 }
 
-function drawHistory(svg, tip, H, avg, [selA, selB], pick) {
-  const ms = H.months, cur = H.today.slice(0, 7);
+function drawHistory(svg, tip, bars, avg, { key, by, late, sel: [selA, selB], pick }) {
   const W = svg.clientWidth || svg.parentNode.clientWidth || 700, Ht = 240, P = { l: 64, r: 14, t: 14, b: 26 };
   svg.setAttribute('viewBox', `0 0 ${W} ${Ht}`);
   svg.setAttribute('height', Ht);
-  let hi = Math.max(...ms.map((m) => m.spent), 1);
+  let hi = Math.max(...bars.map((b) => b.v), 1);
   const step = niceStep(hi);
   hi = Math.ceil(hi / step) * step;
-  const slot = (W - P.l - P.r) / ms.length, bw = slot > 6 ? slot - 2 : slot * 0.8;
+  const slot = (W - P.l - P.r) / bars.length, bw = slot > 6 ? Math.min(slot - 2, 80) : slot * 0.8;
   const x = (i) => P.l + i * slot + (slot - bw) / 2;
   const y = (v) => P.t + (1 - Math.max(0, v) / hi) * (Ht - P.t - P.b);
+  const color = `var(--chart-${key === 'spent' ? 2 : 1})`;
   const kids = [];
-  const a = ms.findIndex((m) => m.month >= selA), b = ms.map((m) => m.month <= selB).lastIndexOf(true);
-  if (a >= 0 && b >= a && !(a === 0 && b === ms.length - 1)) {
-    kids.push(svgEl('rect', { x: P.l + a * slot, y: P.t, width: (b - a + 1) * slot, height: Ht - P.t - P.b, fill: 'var(--text)', opacity: '.06' }));
+  const a = bars.findIndex((b) => b.last >= selA), z = bars.map((b) => b.first <= selB).lastIndexOf(true);
+  if (a >= 0 && z >= a && !(a === 0 && z === bars.length - 1)) {
+    kids.push(svgEl('rect', { x: P.l + a * slot, y: P.t, width: (z - a + 1) * slot, height: Ht - P.t - P.b, fill: 'var(--text)', opacity: '.06' }));
   }
   for (let v = 0; v <= hi + 1; v += step) {
     kids.push(svgEl('line', { x1: P.l, x2: W - P.r, y1: y(v), y2: y(v), stroke: 'var(--line)' }),
       svgEl('text', { x: P.l - 8, y: y(v) + 4, 'text-anchor': 'end', 'font-size': 11, fill: 'var(--muted)' }, money(v, true)));
   }
-  const years = ms.filter((m) => m.month.endsWith('-01')).length;
-  ms.forEach((m, i) => {
-    const pale = m.month === cur || (H.complete_from && m.month < H.complete_from);
-    kids.push(svgEl('rect', { x: x(i), y: y(m.spent), width: Math.max(1, bw), height: Math.max(0, y(0) - y(m.spent)), rx: bw >= 6 ? 2 : 0,
-      fill: 'var(--chart-2)', opacity: pale ? '.22' : '.55' }));
-    const label = m.month.endsWith('-01') ? m.month.slice(0, 4)
-      : (i === 0 && years < 2) || (ms.length <= 24 && Number(m.month.slice(5)) % 3 === 1) ? MONTHS[Number(m.month.slice(5)) - 1] : null;
+  const years = bars.filter((b) => b.first.endsWith('-01')).length;
+  const every = Math.max(1, Math.ceil(44 / slot));  // year labels that don't run into each other
+  bars.forEach((b, i) => {
+    kids.push(svgEl('rect', { x: x(i), y: y(b.v), width: Math.max(1, bw), height: Math.max(0, y(0) - y(b.v)), rx: bw >= 6 ? 2 : 0,
+      fill: color, opacity: b.part || b.short ? '.22' : '.55' }));
+    let label = null;
+    if (by === 'year') label = i % every === 0 ? b.key : null;
+    else if (by === 'quarter') label = b.key.endsWith('Q1') || i === 0 ? b.key.slice(0, 4) : bars.length <= 12 ? b.key.slice(5) : null;
+    else label = b.key.endsWith('-01') ? b.key.slice(0, 4)
+      : (i === 0 && years < 2) || (bars.length <= 24 && Number(b.key.slice(5)) % 3 === 1) ? MONTHS[Number(b.key.slice(5)) - 1] : null;
     if (label) kids.push(svgEl('text', { x: P.l + i * slot + slot / 2, y: Ht - 8, 'font-size': 11, 'text-anchor': 'middle',
-      fill: m.month.endsWith('-01') ? 'var(--text)' : 'var(--muted)' }, label));
+      fill: /^\d{4}$/.test(label) ? 'var(--text)' : 'var(--muted)' }, label));
   });
   let path = '';
-  ms.forEach((m, i) => { if (avg.has(m.month)) path += `${path ? 'L' : 'M'}${P.l + i * slot + slot / 2},${y(avg.get(m.month))}`; });
+  bars.forEach((b, i) => { if (avg.has(b.key)) path += `${path ? 'L' : 'M'}${P.l + i * slot + slot / 2},${y(avg.get(b.key))}`; });
   if (path) kids.push(svgEl('path', { d: path, fill: 'none', stroke: 'var(--text)', 'stroke-width': 2, 'stroke-linejoin': 'round' }));
   const mark = svgEl('rect', { y: P.t, height: Ht - P.t - P.b, width: slot, fill: 'var(--text)', opacity: '.08', visibility: 'hidden' });
   kids.push(mark);
-  ms.forEach((m, i) => {
+  const other = key === 'spent' ? ['income', 'Money in'] : ['spent', 'Spent'];
+  bars.forEach((b, i) => {
     const hit = svgEl('rect', { x: P.l + i * slot, y: 0, width: slot, height: Ht, fill: 'transparent', style: 'cursor:pointer' });
     const show = () => {
       mark.setAttribute('x', P.l + i * slot); mark.setAttribute('visibility', 'visible');
-      fill(tip, h('b', {}, monthName(m.month), m.month === cur ? ' (so far)' : ''), h('div', { class: 'num big' }, money(m.spent, true)),
-        avg.has(m.month) ? h('div', { class: 'muted' }, `Average then ${money(avg.get(m.month), true)}`) : null,
-        h('div', { class: 'muted' }, `Money in ${money(m.income, true)}`),
-        H.complete_from && m.month < H.complete_from ? h('div', { class: 'muted' }, `Missing ${H.late_account}`) : null);
+      const part = b.now ? ' (so far)' : b.part ? ` (from ${monthName(b.first)})` : '';
+      fill(tip, h('b', {}, b.name, part), h('div', { class: 'num big' }, money(b.v, true)),
+        by !== 'month' ? h('div', { class: 'muted' }, `${money(b.v / b.n, true)} a month`) : null,
+        avg.has(b.key) ? h('div', { class: 'muted' }, `Average then ${money(avg.get(b.key), true)}`) : null,
+        h('div', { class: 'muted' }, `${other[1]} ${money(b[other[0]], true)}`),
+        b.short ? h('div', { class: 'muted' }, `Missing some of ${late}`) : null);
       tip.style.display = 'block';
       tip.style.left = Math.max(0, Math.min(P.l + i * slot + slot + 8, W - 190)) + 'px';
     };
     hit.addEventListener('mouseenter', show);
     hit.addEventListener('touchstart', show, { passive: true });
     hit.addEventListener('mouseleave', () => { tip.style.display = 'none'; mark.setAttribute('visibility', 'hidden'); });
-    hit.addEventListener('click', () => pick(m.month));
+    hit.addEventListener('click', () => pick(b));
     kids.push(hit);
   });
   svg.replaceChildren(...kids);

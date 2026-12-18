@@ -231,19 +231,21 @@ function destroyCharts() { state.charts.forEach((c) => c.destroy()); state.chart
 const routes = {
   dashboard: renderDashboard, transactions: renderTransactions, budget: renderBudget,
   trends: () => renderReports(new URLSearchParams('tab=months')),  // Trends is Reports' Month by month tab now
-  accounts: renderAccounts, import: renderImport, settings: renderSettings, checklist: renderChecklist,
+  accounts: renderAccounts, import: renderImport, rules: renderRules, settings: renderSettings, checklist: renderChecklist,
   returns: renderReturns, customize: renderCustomize, setup: renderSetup,
   recurring: renderRecurring, review: renderReview, reports: renderReports,
 };
-const NAV_PARENT = { returns: 'transactions', trends: 'reports' };  // pages without their own sidebar link
+const NAV_PARENT = { returns: 'transactions', review: 'transactions', trends: 'reports' };  // pages without their own sidebar link
 
-/* The sidebar and the Go to… menu, from one list: group, then [route, name, what it's for, more words to find it by]. */
+/* The sidebar and the Go to… menu, from one list: group, then [route, name, what it's for, more words to find it by,
+   'menu' for a page reached from another one (in Go to… but not the sidebar)]. */
 const PAGES = [
   ['Every week', [
     ['dashboard', 'Dashboard', 'Where things stand: net worth, this month’s spending against the budget, and anything that needs you.', 'home overview net worth'],
     ['import', 'Import', 'Bring in bank files, or see what came in by itself from your Downloads folder.', 'download upload file csv qfx pdf statement bank'],
-    ['transactions', 'Transactions', 'Every transaction: categorize, split, tag, hide, and mark ones that repeat as recurring.', 'categorize search split tag returns refund'],
-    ['review', 'Review', 'Large charges, new subscriptions and price changes from the last 60 days, to look over.', 'large unusual new subscription price change'],
+    ['transactions', 'Transactions', 'Every transaction: categorize, split, tag, hide, and mark ones that repeat as recurring.', 'categorize search split tag'],
+    ['review', 'Review', 'On Transactions: large charges, new subscriptions and price changes from the last 60 days, to look over.', 'large unusual new subscription price change', 'menu'],
+    ['returns', 'Returns', 'On Transactions: purchases with a matching refund, to hide both or keep.', 'refund return credit', 'menu'],
     ['accounts', 'Accounts', 'Every account and its balance: update balances, and check accounts against their statements.', 'balance net worth statement card bank'],
     ['checklist', 'Checklist', 'Your own weekly and end-of-month to-do list.', 'todo routine tasks'],
   ]],
@@ -253,21 +255,27 @@ const PAGES = [
   ]],
   ['Looking back', [
     ['reports', 'Reports', 'Any stretch of dates: where the money went, spending over the years, taxes, tags, and month by month by category.', 'trends history taxes year spending over time lifestyle invest'],
+    ['reports?tab=email', 'Emailed report', 'On Reports: who the monthly report goes to, connecting Gmail, and sending it by itself each month.', 'email gmail send monthly report automatic', 'menu'],
   ]],
   ['Setup', [
-    ['settings', 'Rules & categories', 'Your categories, the rules that sort transactions, the emailed report, backups and updates.', 'settings rules email backup update'],
+    ['rules', 'Rules & categories', 'Your categories and budgets, and the rules that sort transactions.', 'rules categories savings'],
     ['customize', 'Customize', 'What the dashboard and the emailed report show, and cards to add to them.', 'dashboard cards layout ai'],
+    ['settings', 'Settings', 'Where your data is kept, backups, export, the theme, the setup guide, and updates.', 'backup data export theme dark update version setup guide onedrive'],
   ]],
 ];
 
 function buildNav() {
   $('#nav').replaceChildren(...PAGES.flatMap(([group, pages]) => [h('div', { class: 'side-group' }, group),
-    ...pages.map(([route, name]) => h('a', { href: `#/${route}`, 'data-route': route }, name))]));
+    ...pages.filter((p) => p[4] !== 'menu').map(([route, name]) => h('a', { href: `#/${route}`, 'data-route': route }, name))]));
   $('#goto').addEventListener('click', gotoMenu);
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !$('#modal').open) { e.preventDefault(); gotoMenu(); }
   });
 }
+
+const GOTO_ACTIONS = [
+  ['Update balances', 'Type in today’s balance for each account; the ones over a week old come first.', 'balance balances net worth update', () => updateBalancesModal()],
+];
 
 /** Every page, what it's for, and a routine: from anywhere with Ctrl+K. Type to narrow it down; Enter opens the first. */
 function gotoMenu() {
@@ -276,11 +284,17 @@ function gotoMenu() {
   const items = PAGES.flatMap(([group, pages]) => pages.map(([route, name, what, words]) => ({ group, name,
     find: `${name} ${what} ${words}`.toLowerCase(),
     el: h('a', { class: 'goto-item', href: `#/${route}`, onclick: () => close() }, h('b', {}, name), h('span', { class: 'muted small' }, what)) })));
-  const heads = new Map(PAGES.map(([group]) => [group, h('div', { class: 'side-group' }, group)]));
-  const list = h('div', { class: 'goto-list' }, PAGES.map(([group]) => [heads.get(group), items.filter((i) => i.group === group).map((i) => i.el)]));
+  // Things to do, not pages: they open their window wherever you are.
+  for (const [name, what, words, fn] of GOTO_ACTIONS) {
+    items.unshift({ group: 'Do it now', name, find: `${name} ${what} ${words}`.toLowerCase(),
+      el: h('a', { class: 'goto-item', href: '#', onclick: (e) => { e.preventDefault(); close(); fn(); } }, h('b', {}, name), h('span', { class: 'muted small' }, what)) });
+  }
+  const groups = ['Do it now', ...PAGES.map(([group]) => group)];
+  const heads = new Map(groups.map((group) => [group, h('div', { class: 'side-group' }, group)]));
+  const list = h('div', { class: 'goto-list' }, groups.map((group) => [heads.get(group), items.filter((i) => i.group === group).map((i) => i.el)]));
   const shown = () => items.filter((i) => !i.el.hidden);
   const routine = h('div', { class: 'goto-routine small' },
-    h('div', {}, h('b', {}, 'Each week: '), 'Import → Review → Transactions (categorize, and mark repeats as recurring) → Accounts (update balances) → Checklist'),
+    h('div', {}, h('b', {}, 'Each week: '), 'Import → Transactions (its Review and Returns first, then categorize and mark repeats as recurring) → Update balances → Checklist'),
     h('div', {}, h('b', {}, 'Each month: '), 'Budget, then Reports. Before a big bill: Recurring → Cash flow.'));
   search.addEventListener('input', () => {
     const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -481,6 +495,11 @@ async function renderDashboard() {
     kids.push(h('div', { class: 'alert' }, h('b', {}, `${d.returns} return${d.returns === 1 ? '' : 's'} to review`),
       h('span', {}, 'Purchases with a matching credit. Both count until you mark them a return or not.'),
       h('a', { href: '#/returns' }, 'Review')));
+  }
+  if (state.reviewPending) {
+    kids.push(h('div', { class: 'alert' }, h('b', {}, `${plural(state.reviewPending, 'charge')} to look at`),
+      h('span', {}, 'Large charges, new subscriptions or price changes from the last 60 days.'),
+      h('a', { href: '#/review' }, 'Review')));
   }
   if (state.returnsPending !== d.returns) { state.returnsPending = d.returns; paintReturnsBadge(); }
   const auto = await api('GET', '/api/report/auto').catch(() => null);
@@ -801,6 +820,7 @@ async function renderTransactions(params) {
 
   setView(
     h('div', { class: 'head' }, h('h1', {}, 'Transactions'), h('span', { class: 'spacer' }),
+      h('a', { class: 'btn', href: '#/review' }, 'Review', state.reviewPending ? h('span', { class: 'nav-badge' }, String(state.reviewPending)) : null),
       h('a', { class: 'btn', href: '#/returns' }, 'Returns', state.returnsPending ? h('span', { class: 'nav-badge' }, String(state.returnsPending)) : null),
       csvLink, btn('+ Add transaction', () => txModal(null, () => load()))),
     h('div', { class: 'toolbar' }, periodSel, monthNav, custom, acctSel, catSel, hidSel, search, resetBtn),
@@ -828,7 +848,9 @@ function navBadge(route, n, title) {
   b.title = title;
 }
 function paintReturnsBadge() {
-  navBadge('transactions', state.returnsPending, `${state.returnsPending} return${state.returnsPending === 1 ? '' : 's'} to review`);
+  // Transactions' badge counts both things waiting on it: returns, and charges on Review.
+  const r = state.returnsPending || 0, v = state.reviewPending || 0;
+  navBadge('transactions', r + v, [r && `${r} return${r === 1 ? '' : 's'} to review`, v && `${v} charge${v === 1 ? '' : 's'} to look at`].filter(Boolean).join(', '));
 }
 
 async function renderReturns() {
@@ -1380,7 +1402,8 @@ async function renderChecklist() {
     if (it.auto && it.auto.startsWith('bucket:') && x.owed) {
       return h('div', { class: 'ck-hint todo' }, 'Move ', h('b', {}, money(x.owed)), ` to checking (spent since ${shortDate(x.since)}) · `, h('a', { href: '#/budget' }, 'Budget'));
     }
-    return h('div', { class: 'ck-hint ' + (x.ok ? 'ok' : x.ok === false ? 'todo' : '') }, (x.ok ? '✓ ' : '') + x.text);
+    return h('div', { class: 'ck-hint ' + (x.ok ? 'ok' : x.ok === false ? 'todo' : '') }, (x.ok ? '✓ ' : '') + x.text,
+      it.auto === 'balances' ? [' · ', btn('Update balances', updateBalancesModal, 'link')] : null);
   }
 
   function itemEl(it) {
@@ -2034,14 +2057,14 @@ async function reportModal(month) {
     h('div', { style: 'margin:12px 0 6px' }, subject), frame,
     h('p', { class: 'muted small' }, canSend
       ? `“Send now” emails it from ${settings.report_from}. “Download email draft” saves an .eml file to open and send from your mail app instead. The address is saved for next month.`
-      : 'This downloads an email draft (.eml) that’s already addressed with the report inside. Open it and it appears in your mail app ready to send. To send straight from Wealthwright, connect Gmail in the setup guide or on the Rules & categories page. The address is saved for next month.')), [
+      : 'This downloads an email draft (.eml) that’s already addressed with the report inside. Open it and it appears in your mail app ready to send. To send straight from Wealthwright, connect Gmail in the setup guide or on Reports → Emailed report. The address is saved for next month.')), [
     h('button', { class: 'left', onclick: () => frame.contentWindow && frame.contentWindow.print() }, 'Print / save as PDF'),
     btn('Close', () => close()),
     btn('Download email draft', download, canSend ? '' : 'primary'),
     canSend && btn('Send now', sendNow, 'primary')]);
 }
 
-/** Gmail sending and the automatic monthly send, on the Rules & categories page. */
+/** Gmail sending and the automatic monthly send, on Reports → Emailed report. */
 function reportCard(settings) {
   const box = h('div', { class: 'card' });
   const reportTo = h('input', { type: 'email', multiple: true, value: settings.report_to || '', placeholder: 'name@example.com', style: 'min-width:260px',
@@ -2372,17 +2395,28 @@ function accountModal(a, onSaved, preset = {}) {
 function updateBalancesModal() {
   const date = h('input', { type: 'date', value: state.today });
   const inputs = [];
-  const rows = state.accounts.filter((a) => !a.closed).map((a) => {
+  // Over a week old (or never set) first; ones updated lately, usually by an import, folded away below.
+  const age = (a) => (a.balance_date ? daysBetween(a.balance_date.slice(0, 10), state.today) : Infinity);
+  const open = state.accounts.filter((a) => !a.closed).sort((a, b) => age(b) - age(a));
+  const row = (a) => {
     const input = h('input', { class: 'money', inputmode: 'decimal', placeholder: a.balance == null ? '0.00' : dollars(a.balance), 'aria-label': `New balance for ${a.name}` });
     inputs.push([a, input]);
+    const old = age(a) > 7;
     return h('tr', {}, h('td', {}, a.name, h('div', { class: 'muted small' }, isLiability(a.type) ? 'amount owed' : typeLabel(a.type))),
-      h('td', { class: 'num muted small' }, a.balance == null ? '—' : `${money(a.balance)}`, h('div', {}, a.balance_date ? shortDate(a.balance_date) : '')),
+      h('td', { class: 'num small' }, a.balance == null ? '—' : `${money(a.balance)}`,
+        h('div', { class: old ? 'neg' : 'muted' }, !a.balance_date ? 'never set' : old ? `${shortDate(a.balance_date)} · over a week old` : shortDate(a.balance_date))),
       h('td', { class: 'num' }, input));
-  });
+  };
+  const head = () => h('thead', {}, h('tr', {}, h('th', {}, 'Account'), h('th', { class: 'num' }, 'Last'), h('th', { class: 'num' }, 'New')));
+  const stale = open.filter((a) => age(a) > 7), fresh = open.filter((a) => age(a) <= 7);
   const close = modal('Update balances', h('div', {},
     h('p', { style: 'margin-top:0' }, 'Type the balance each site shows today. Leave a box empty to skip it.'),
     field('Date', date),
-    h('table', { style: 'margin-top:10px' }, h('thead', {}, h('tr', {}, h('th', {}, 'Account'), h('th', { class: 'num' }, 'Last'), h('th', { class: 'num' }, 'New'))), h('tbody', {}, rows))), [
+    stale.length ? h('table', { style: 'margin-top:10px' }, head(), h('tbody', {}, stale.map(row)))
+      : h('p', { class: 'muted' }, '✓ Every balance is from the last week.'),
+    fresh.length ? h('details', { style: 'margin-top:10px', open: !stale.length || null },
+      h('summary', {}, `Updated in the last week (${fresh.length})`),
+      h('table', { style: 'margin-top:6px' }, head(), h('tbody', {}, fresh.map(row)))) : null), [
     btn('Cancel', () => close()),
     btn('Save balances', async () => {
       let n = 0;
@@ -2848,21 +2882,16 @@ function backupsEl(look) {
   return el;
 }
 
-async function renderSettings(params) {
-  const gmail = params && params.get && params.get('gmail');
-  if (gmail) {  // back from Google sign-in
-    history.replaceState(null, '', '#/settings');
-    gmail === 'connected' ? toast('Gmail connected. Reports will come from your address.') : toast(gmail, { error: true, timeout: 12000 });
-  }
+async function renderRules() {
   await refreshMeta();
-  const [rules, settings] = await Promise.all([api('GET', '/api/rules'), api('GET', '/api/settings').catch(() => ({}))]);
+  const rules = await api('GET', '/api/rules');
   const tree = catTree();
   const save = async (c, data, rerender = false) => {
     try {
       await api('PUT', `/api/categories/${c.id}`, data);
       await refreshMeta();
-      if (rerender) renderSettings();
-    } catch (e) { fail(e); renderSettings(); }
+      if (rerender) renderRules();
+    } catch (e) { fail(e); renderRules(); }
   };
   const budgetInput = (c) => {
     if (c.seasonal || c.fund) return h('a', { href: '#/budget', class: 'small', title: 'Change it on the Budget page (budget type button).' }, c.fund ? 'Savings bucket' : 'Seasonal');
@@ -2912,11 +2941,44 @@ async function renderSettings(params) {
     h('td', {}, r.uncategorize ? h('i', {}, 'Leave uncategorized') : r.category_id ? catLabel(catById(r.category_id)) : h('span', { class: 'muted' }, '—')),
     h('td', { class: 'muted' }, r.account_name || 'any'),
     h('td', {}, [r.rename_to && `rename to “${r.rename_to}”`, r.hide && 'hide'].filter(Boolean).join(' · ') || h('span', { class: 'muted' }, '—')),
-    h('td', { class: 'num', style: 'white-space:nowrap' }, btn('Edit', () => ruleModal(r, renderSettings), 'link'),
+    h('td', { class: 'num', style: 'white-space:nowrap' }, btn('Edit', () => ruleModal(r, renderRules), 'link'),
       h('button', { class: 'icon', 'aria-label': 'Delete rule', onclick: async () => {
-        try { await api('DELETE', `/api/rules/${r.id}`); renderSettings(); } catch (e) { fail(e); }
+        try { await api('DELETE', `/api/rules/${r.id}`); renderRules(); } catch (e) { fail(e); }
       } }, '✕'))));
 
+  setView(
+    h('div', { class: 'head' }, h('h1', {}, 'Rules & categories')),
+    h('h3', {}, 'Categories'),
+    h('div', { class: 'toolbar' }, newName, newParent, newKind, btn('Add category', async () => {
+      try {
+        await api('POST', '/api/categories', { name: newName.value, parent_id: newParent.value ? Number(newParent.value) : null, kind: newKind.value });
+        renderRules();
+      } catch (e) { fail(e); }
+    })),
+    h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Type / where'), h('th', { class: 'num' }, 'Monthly budget'),
+        h('th', { style: 'text-align:center', title: 'Savings categories are their own line on Reports (Month by month), and Budget has a switch to leave them out' }, 'Savings'), h('th', {}))),
+      h('tbody', {}, catRows))),
+    h('p', { class: 'muted small' }, 'Sub-categories take their parent’s type. Transfer and Reimbursable categories never count as spending or income, so you can add your own (say, “Credit card payment” or “Savings transfer”) as type Transfer.'),
+    h('details', { class: 'rules-box', open: state.rulesOpen || null, ontoggle: (e) => { state.rulesOpen = e.target.open; } },
+      h('summary', {}, h('span', { class: 'chev', 'aria-hidden': 'true' }, '▸'), h('h3', {}, 'Rules', h('span', { class: 'muted' }, ` ${rules.length}`)),
+        h('span', { class: 'muted small' }, 'what sorts imported transactions into categories'),
+        h('span', { class: 'spacer' }), h('span', { class: 'rules-toggle' })),
+    h('div', { class: 'toolbar' }, btn('+ Add rule', () => ruleModal({}, renderRules), 'primary'),
+      btn('Run rules on uncategorized', async () => {
+        try { const r = await api('POST', '/api/rules/apply'); toast(`Categorized ${r.applied} transaction${r.applied === 1 ? '' : 's'}.`); } catch (e) { fail(e); }
+      }),
+      h('span', { class: 'muted small' }, 'Rules run on every import. Quickest way to make one: categorize a transaction, then click “Always do this”.')),
+    h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Description contains'), h('th', {}, 'Category'), h('th', {}, 'Account'), h('th', {}, 'Also'), h('th', {}))),
+      h('tbody', {}, ruleRows.length ? ruleRows : h('tr', {}, h('td', { colspan: 5, class: 'muted' }, 'No rules yet.')))))),
+    h('p', { class: 'muted small' }, 'The emailed report is on ', h('a', { href: '#/reports?tab=email' }, 'Reports → Emailed report'),
+      '; backups, export, the theme and updates are on ', h('a', { href: '#/settings' }, 'Settings'), '.'));
+}
+
+/** Settings: where the data is, backups, export, the theme, the setup guide, and updates. */
+async function renderSettings(params) {
+  await refreshMeta();
   let theme = '';
   try { theme = localStorage.getItem('wealthwright-theme') || ''; } catch { /* ignore */ }
   const themeSel = h('select', {}, h('option', { value: '' }, 'Match system'), h('option', { value: 'light' }, 'Light'), h('option', { value: 'dark' }, 'Dark'));
@@ -2925,43 +2987,21 @@ async function renderSettings(params) {
     try { themeSel.value ? localStorage.setItem('wealthwright-theme', themeSel.value) : localStorage.removeItem('wealthwright-theme'); } catch { /* ignore */ }
     if (themeSel.value) document.documentElement.dataset.theme = themeSel.value; else delete document.documentElement.dataset.theme;
   });
-
   setView(
-    h('div', { class: 'head' }, h('h1', {}, 'Rules & categories')),
-    h('h3', {}, 'Rules'),
-    h('div', { class: 'toolbar' }, btn('+ Add rule', () => ruleModal({}, renderSettings), 'primary'),
-      btn('Run rules on uncategorized', async () => {
-        try { const r = await api('POST', '/api/rules/apply'); toast(`Categorized ${r.applied} transaction${r.applied === 1 ? '' : 's'}.`); } catch (e) { fail(e); }
-      }),
-      h('span', { class: 'muted small' }, 'Rules run on every import. Quickest way to make one: categorize a transaction, then click “Always do this”.')),
-    h('div', { class: 'table-wrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'Description contains'), h('th', {}, 'Category'), h('th', {}, 'Account'), h('th', {}, 'Also'), h('th', {}))),
-      h('tbody', {}, ruleRows.length ? ruleRows : h('tr', {}, h('td', { colspan: 5, class: 'muted' }, 'No rules yet.'))))),
-    h('h3', {}, 'Categories'),
-    h('div', { class: 'toolbar' }, newName, newParent, newKind, btn('Add category', async () => {
-      try {
-        await api('POST', '/api/categories', { name: newName.value, parent_id: newParent.value ? Number(newParent.value) : null, kind: newKind.value });
-        renderSettings();
-      } catch (e) { fail(e); }
-    })),
-    h('div', { class: 'table-wrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Type / where'), h('th', { class: 'num' }, 'Monthly budget'),
-        h('th', { style: 'text-align:center', title: 'Savings categories are their own line on Reports (Month by month), and Budget has a switch to leave them out' }, 'Savings'), h('th', {}))),
-      h('tbody', {}, catRows))),
-    h('p', { class: 'muted small' }, 'Sub-categories take their parent’s type. Transfer and Reimbursable categories never count as spending or income, so you can add your own (say, “Credit card payment” or “Savings transfer”) as type Transfer.'),
-    h('h3', {}, 'Monthly report'),
-    reportCard(settings),
+    h('div', { class: 'head' }, h('h1', {}, 'Settings')),
     h('h3', {}, 'Your data'),
     h('div', { class: 'card' },
       h('p', { style: 'margin-top:0' }, 'Database file: ', h('code', {}, state.dbPath)),
       backupsEl(params && params.get && params.get('show') === 'backups'),
       h('div', { class: 'toolbar' }, h('a', { class: 'btn', href: '/api/export/transactions.csv' }, 'Export all transactions (CSV)'),
-        h('a', { class: 'btn', href: '#/setup' }, 'Open the setup guide'), field('Theme', themeSel))),
+        h('a', { class: 'btn', href: '#/setup' }, 'Open the setup guide'))),
+    h('h3', {}, 'Looks'),
+    h('div', { class: 'card' }, field('Theme', themeSel)),
     h('h3', {}, 'Updates'),
     updatesCard());
 }
 
-/** Rules & categories → Updates: what's newest, and the two switches. */
+/** Settings → Updates: what's newest, and the two switches. */
 function updatesCard() {
   const card = h('div', { class: 'card' });
   if (state.demo || state.practice) return h('div', { class: 'card muted' }, 'This copy doesn’t look for new versions.');
@@ -3003,7 +3043,7 @@ function subCategoryModal(parent) {
       try {
         await api('POST', '/api/categories', { name: name.value, parent_id: parent.id, budget: c && c > 0 ? c : '' });
         close();
-        renderSettings();
+        renderRules();
       } catch (e) { fail(e); }
     }, 'primary')]);
   name.focus();
@@ -3020,7 +3060,7 @@ function deleteCategoryModal(c) {
     h('button', { class: 'primary', onclick: async () => {
       try {
         await api('DELETE', `/api/categories/${c.id}` + (move.value ? `?move_to=${move.value}` : ''));
-        close(); await refreshMeta(); renderSettings();
+        close(); await refreshMeta(); renderRules();
       } catch (e) { fail(e); }
     } }, 'Delete category')]);
 }

@@ -677,18 +677,57 @@ def period_report(conn, start, end):
             "tags": tags, "tax": tax}
 
 
-def spending_history(conn, today=None):
+def _ids(v):
+    if isinstance(v, (list, tuple)):
+        v = ",".join(str(x) for x in v)
+    return [int(x) for x in str(v or "").split(",") if x.strip().isdigit()]
+
+
+def history_filter(q):
+    """The Spending over time pickers from a query: categories, accounts and tags, each "only these" or "all except"."""
+    return {k: _ids(q.get(k)) for k in ("cats", "accts", "tags")} | \
+        {k: str(q.get(k) or "") in ("1", "true") for k in ("cats_out", "accts_out", "tags_out")}
+
+
+def spending_history(conn, today=None, f=None):
     """Spent and money in, month by month, as far back as there's anything: for spending that creeps up over the
-    years. Counted like the rest of Reports: savings categories apart, transfers and hidden transactions out."""
+    years. Counted like the rest of Reports: savings categories apart, transfers and hidden transactions out.
+    f (history_filter) narrows it: categories (a parent brings its subs; a savings category counts when picked),
+    accounts, and tags (any of them). Picking only spending categories leaves money in whole, so it stays a share of
+    everything that came in."""
     today = today or _today()
+    f = f or {}
     sav = store.savings_ids(conn)
     cats = {c["id"]: c for c in store.categories(conn)}
+    picked = set(f.get("cats") or [])
+    picked |= {c["id"] for c in cats.values() if c["parent_id"] in picked}
+    cats_out = bool(f.get("cats_out"))
+    some_income = any(cats.get(i, {}).get("kind") == "income" for i in picked)
+    where, args = ["l.date <= ?"], [today.isoformat()]
+    if f.get("accts"):
+        where.append(f"l.account_id {'NOT ' if f.get('accts_out') else ''}IN ({','.join('?' * len(f['accts']))})")
+        args += f["accts"]
+    if f.get("tags"):
+        where.append(f"""{'NOT ' if f.get('tags_out') else ''}EXISTS (SELECT 1 FROM transaction_tags tt WHERE tt.transaction_id = l.transaction_id
+                          AND tt.tag_id IN ({','.join('?' * len(f['tags']))}))""")
+        args += f["tags"]
     spent, income = defaultdict(int), defaultdict(int)
-    for l in conn.execute("""SELECT substr(l.date, 1, 7) AS m, l.category_id, SUM(l.amount) AS amount FROM lines l
+    for l in conn.execute(f"""SELECT substr(l.date, 1, 7) AS m, l.category_id, SUM(l.amount) AS amount FROM lines l
                                JOIN accounts a ON a.id = l.account_id AND a.track_spending = 1
-                              WHERE l.date <= ? GROUP BY m, l.category_id""", (today.isoformat(),)):
-        c = cats.get(l["category_id"])
-        if not c or l["category_id"] in sav:
+                              WHERE {' AND '.join(where)} GROUP BY m, l.category_id""", args):
+        cid = l["category_id"]
+        c = cats.get(cid)
+        if not c:
+            continue
+        if picked:
+            hit = cid in picked
+            if cats_out and hit:
+                continue
+            if not cats_out and not hit and (c["kind"] != "income" or some_income):
+                continue
+            if cid in sav and not (hit and not cats_out):
+                continue
+        elif cid in sav:
             continue
         if c["kind"] == "expense":
             spent[l["m"]] -= l["amount"]
@@ -705,6 +744,8 @@ def spending_history(conn, today=None):
     starts = conn.execute("""SELECT a.id, a.name, MIN(t.date) AS first FROM transactions t JOIN accounts a ON a.id = t.account_id
                               WHERE a.track_spending = 1 AND a.closed = 0 GROUP BY a.id HAVING MAX(t.date) >= ?""",
                           ((today - dt.timedelta(days=90)).isoformat(),)).fetchall()
+    if f.get("accts"):  # only the accounts in the chart can leave months of it short
+        starts = [r for r in starts if (r["id"] in f["accts"]) != bool(f.get("accts_out"))]
     late = None
     for r in sorted(starts, key=lambda r: r["first"], reverse=True):  # the last to start that carries real spending
         since = conn.execute("""SELECT l.account_id = ? AS mine, SUM(l.amount) AS amount FROM lines l

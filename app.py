@@ -328,6 +328,11 @@ def get_report(conn, q, body):
     return insights.period_report(conn, q.get("start"), q.get("end")) | {"history": insights.spending_history(conn)}
 
 
+@route("GET", r"/api/reports/history")
+def get_report_history(conn, q, body):
+    return insights.spending_history(conn, f=insights.history_filter(q))
+
+
 @route("GET", r"/api/reports\.csv")
 def report_csv(conn, q, body):
     r = insights.period_report(conn, q.get("start"), q.get("end"))
@@ -736,12 +741,12 @@ def report_gmail(conn, q, body):
     return mailer.auto_status(conn)
 
 
-AFTER_GOOGLE = {"page": "/#/settings?"}  # where in the page the sign-in began
+AFTER_GOOGLE = {"page": "/#/reports?tab=email&"}  # where in the page the sign-in began
 
 
 @route("POST", r"/api/report/google")
 def report_google_start(conn, q, body):
-    AFTER_GOOGLE["page"] = "/#/setup?step=report&" if body.get("back") == "setup" else "/#/settings?"
+    AFTER_GOOGLE["page"] = "/#/setup?step=report&" if body.get("back") == "setup" else "/#/reports?tab=email&"
     redirect = f"http://127.0.0.1:{CONFIG['port']}/api/oauth/callback"
     return {"url": mailer.start_google(body.get("client_id"), body.get("client_secret"), redirect)}
 

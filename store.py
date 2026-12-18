@@ -1174,7 +1174,7 @@ def _tidy_tags(conn):
 
 def tag_list(conn):
     """Every tag in use, most used first."""
-    return rows(conn.execute("""SELECT g.name, COUNT(*) AS count FROM tags g JOIN transaction_tags tt ON tt.tag_id = g.id
+    return rows(conn.execute("""SELECT g.id, g.name, COUNT(*) AS count FROM tags g JOIN transaction_tags tt ON tt.tag_id = g.id
                                 GROUP BY g.id ORDER BY COUNT(*) DESC, g.name COLLATE NOCASE"""))
 
 

@@ -1,5 +1,13 @@
 # What's new
 
+## 0.10.5
+
+- **Slice Spending over time however you like.** On Reports, pick categories, accounts or tags (only those, or all except them), switch between what you spent and money in, show months, quarters or years, and start from any year. The headline, the year table and each bar follow what you pick.
+- **Review now lives on Transactions**, next to Returns. Both have a button with a count at the top of Transactions, the Transactions badge in the sidebar counts both, and the Dashboard tells you when there are charges to look at.
+- **Update balances is easier to reach**: from the balances item on the Checklist, or type "balances" in **Go to…** (Ctrl+K). Balances over a week old come first; ones updated lately are folded away.
+- **A new Settings page** holds your data, backups, export, the theme, the setup guide and updates. The emailed report moved to its own tab, **Reports → Emailed report**.
+- **Rules & categories** now shows your categories first, with the rules folded underneath.
+
 ## 0.10.4
 
 - **Easier to find your way around.** The sidebar is grouped by when you'd use each page: every week, planning, looking back, and setup. **Go to…** at the top (or **Ctrl+K** anywhere) lists every page with what it's for and a suggested weekly and monthly routine. Type to find one, like "bills" or "taxes".
