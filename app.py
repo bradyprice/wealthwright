@@ -465,6 +465,16 @@ def put_fund(conn, q, body, cid):
     return store.save_fund(conn, int(cid), body or {})
 
 
+@route("POST", r"/api/fund-extras")
+def post_fund_extra(conn, q, body):
+    return store.add_fund_extra(conn, body or {})
+
+
+@route("DELETE", r"/api/fund-extras/(\d+)")
+def delete_fund_extra(conn, q, body, eid):
+    return store.delete_fund_extra(conn, int(eid))
+
+
 @route("GET", r"/api/categories/(\d+)/seasonal")
 def get_seasonal(conn, q, body, cid):
     return store.seasonal_plan(conn, int(cid))

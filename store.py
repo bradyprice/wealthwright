@@ -81,6 +81,16 @@ CREATE TABLE IF NOT EXISTS fund_rates (
   amount INTEGER NOT NULL,
   PRIMARY KEY (category_id, from_month)
 );
+-- Money put into (or, below zero, taken out of) a savings bucket once, on top of its monthly amount.
+CREATE TABLE IF NOT EXISTS fund_extras (
+  id INTEGER PRIMARY KEY,
+  category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  amount INTEGER NOT NULL,
+  note TEXT,
+  transaction_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
 -- A seasonal category's budget for one month of the year, when you've set it yourself (month_num 1-12).
 CREATE TABLE IF NOT EXISTS budget_months (
   category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
@@ -520,8 +530,8 @@ class Tree:
             if c["parent_id"]:
                 self.children[c["parent_id"]].append(c["id"])
         for c in self.cats.values():
-            if c["fund"]:  # a savings bucket's monthly budget is what goes into it (that month's amount)
-                c["budget"] = (_rate_in(_fund_rates(conn, c["id"], c["fund_monthly"]), month) if month else c["fund_monthly"]) or None
+            if c["fund"]:  # a savings bucket's monthly budget is what goes into it (that month's amount, plus any extra)
+                c["budget"] = (fund_put(conn, c, month) if month else c["fund_monthly"]) or None
             elif month and c["seasonal"]:
                 c["budget"] = seasonal_budget(conn, self, c["id"], month)["amount"]
 
@@ -607,6 +617,54 @@ def _rate_in(rates, month):
     return next((a for m, a in reversed(rates) if m <= month), 0)
 
 
+def fund_extras(conn, category_id, start=None, end=None):
+    """One-off amounts put into a bucket (below zero: taken out), oldest first, optionally between two dates."""
+    return [dict(r) for r in conn.execute(
+        """SELECT id, category_id, date, amount, note, transaction_id FROM fund_extras
+            WHERE category_id=? AND date >= ? AND date <= ? ORDER BY date, id""",
+        (category_id, start or "0000-00-00", end or "9999-12-31"))]
+
+
+def fund_put(conn, c, month):
+    """What went into a bucket in a month: its monthly amount then, plus anything put in (or taken out) once."""
+    extra = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM fund_extras WHERE category_id=? AND date BETWEEN ? AND ?",
+                         (c["id"], month + "-01", _month_end(month))).fetchone()[0]
+    return (_rate_in(_fund_rates(conn, c["id"], c["fund_monthly"]), month) or 0) + extra
+
+
+def add_fund_extra(conn, data):
+    """Put money into a bucket once (or take it out, with a negative amount).
+    {"category_id": 12, "amount": 50000, "date": "2026-12-01", "note": "Bonus", "transaction_id": 345}"""
+    try:
+        cid, amount = int(data.get("category_id")), int(data.get("amount"))
+    except (TypeError, ValueError):
+        raise UserError("Pick a bucket and an amount.")
+    c = conn.execute("SELECT * FROM categories WHERE id=?", (cid,)).fetchone()
+    if not c or not c["fund"]:
+        raise UserError("That category isn't a savings bucket.")
+    if not amount or abs(amount) > 10 ** 11:
+        raise UserError("Enter an amount.")
+    day = valid_date(data.get("date") or today())
+    note = (str(data.get("note") or "").strip()[:200]) or None
+    tid = data.get("transaction_id")
+    if tid not in (None, ""):
+        tid = int(tid)
+        if not conn.execute("SELECT 1 FROM transactions WHERE id=?", (tid,)).fetchone():
+            raise UserError("Transaction not found.")
+    else:
+        tid = None
+    cur = conn.execute("INSERT INTO fund_extras(category_id, date, amount, note, transaction_id) VALUES (?,?,?,?,?)",
+                       (cid, day, amount, note, tid))
+    conn.commit()
+    return dict(conn.execute("SELECT * FROM fund_extras WHERE id=?", (cur.lastrowid,)).fetchone())
+
+
+def delete_fund_extra(conn, extra_id):
+    conn.execute("DELETE FROM fund_extras WHERE id=?", (extra_id,))
+    conn.commit()
+    return {"ok": True}
+
+
 def fund_status(conn, tree, category_id, month):
     """A savings bucket in `month`: what it had at the start, what went in (the monthly amount, from the month after
     its balance was set), what was spent from it (spending in the category) and what's left. "owed" is what you've
@@ -616,20 +674,25 @@ def fund_status(conn, tree, category_id, month):
     so the bank shows balance + owed. They're None before the balance date, or until you enter one."""
     c = tree.cats[category_id]
     fam = list(tree.family(category_id)) if not c["parent_id"] else [category_id]
-    end = _month_end(month)
+    end, prev_end = _month_end(month), _month_end(_month_add(month, -1))
     rates, as_of, bal = _fund_rates(conn, category_id, c["fund_monthly"]), c["fund_as_of"], c["fund_balance"]
+    extras = fund_extras(conn, category_id)
+    ex = lambda after, through: sum(x["amount"] for x in extras if after < x["date"] <= through)  # noqa: E731
     drained = c["fund_drained"] or as_of
     out = {"monthly": _rate_in(rates, month), "balance_as_of": as_of, "drained": drained, "start": None, "end": None,
-           "owed": _spent_between(conn, fam, drained, today()) if drained else None}
+           "owed": _spent_between(conn, fam, drained, today()) if drained else None,
+           "extras": [x for x in extras if prev_end < x["date"] <= end]}
+    out["extra"] = sum(x["amount"] for x in out["extras"])
     if not as_of or bal is None or end < as_of:
-        out.update(added=out["monthly"], spent=_spent_between(conn, fam, _month_end(_month_add(month, -1)), end))
+        out.update(added=out["monthly"] + out["extra"], spent=_spent_between(conn, fam, prev_end, end))
         return out
+    # The balance on as_of already holds what was put in by then; one-off amounts after it are added like the monthly ones.
     anchor_month = as_of[:7]
-    after = as_of if month == anchor_month else _month_end(_month_add(month, -1))
-    out["added"] = out["monthly"] if month > anchor_month else 0
+    after = as_of if month == anchor_month else prev_end
+    out["added"] = (out["monthly"] if month > anchor_month else 0) + ex(after, end)
     out["spent"] = _spent_between(conn, fam, after, end)
     put_in = sum(_rate_in(rates, _month_add(anchor_month, k)) for k in range(1, _months_between(anchor_month, month) + 1))
-    out["end"] = bal + put_in - _spent_between(conn, fam, as_of, end)
+    out["end"] = bal + put_in + ex(as_of, end) - _spent_between(conn, fam, as_of, end)
     out["start"] = out["end"] - out["added"] + out["spent"]
     return out
 
@@ -2165,7 +2228,7 @@ def trends(conn, months=12):
                 own[cid][j] = -r["total"]
                 spending[j] -= r["total"]
         for f in funds:
-            put = _rate_in(_fund_rates(conn, f["id"], f["fund_monthly"]), m) or 0
+            put = fund_put(conn, f, m)
             if f["id"] in sav:
                 savings[j] += put
             else:

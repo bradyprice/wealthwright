@@ -122,7 +122,45 @@ expect_error("review: a limit must be a number", lambda: insights.save_review_se
 
 start = f"{today.year}-01-01"
 rep = insights.period_report(dc, start, today.isoformat())
-check("report: left over = in − spent − saved", rep["left"] == rep["money_in"] - rep["spent"] - rep["saved"])
+check("report: left over = in − spending outside buckets − set aside − saved",
+      rep["left"] == rep["money_in"] - (rep["spent"] - rep["from_buckets"]) - rep["into_buckets"] - rep["saved"])
+check("report: the demo's buckets are listed", {b["name"] for b in rep["buckets"]} >= {"Travel", "Kids"}, rep["buckets"])
+check("report: spent from buckets adds up", rep["from_buckets"] == sum(b["out"] for b in rep["buckets"])
+      == sum(r["from_bucket"] for r in rep["spending"]))
+last_m = store._month_add(today.strftime("%Y-%m"), -1)
+rep_m = insights.period_report(dc, last_m + "-01", store._month_end(last_m))
+ti = store.to_invest(dc, last_m)
+check("report: a whole month's left over is To invest", rep_m["left"] == ti["amount"], (rep_m["left"], ti["amount"]))
+check("report: a whole month sets aside each bucket's monthly amount", rep_m["into_buckets"] == ti["into_buckets"],
+      (rep_m["into_buckets"], ti["into_buckets"]))
+# One-off amounts put into (or taken out of) a bucket, on top of its monthly amount
+travel = next(c for c in store.categories(dc) if c["name"] == "Travel" and c["fund"])
+def bucket_now(m):
+    tr = store.Tree(dc, m)
+    return {"end": store.fund_status(dc, tr, travel["id"], m)["end"], "this_end": store.fund_status(dc, store.Tree(dc, this_m), travel["id"], this_m)["end"],
+            "counted": next(r["counted"] for r in store.budget(dc, m)["rows"] if r["category_id"] == travel["id"]),
+            "invest": store.to_invest(dc, m)["amount"], "trend": store.trends(dc, 3)["into_buckets"][1],
+            "report": insights.period_report(dc, m + "-01", store._month_end(m))["into_buckets"]}
+this_m = today.strftime("%Y-%m")
+b0 = bucket_now(last_m)
+ex = store.add_fund_extra(dc, {"category_id": travel["id"], "amount": 50000, "date": last_m + "-10", "note": "Bonus"})
+b1 = bucket_now(last_m)
+check("bucket extra: counts as set aside that month", b1["counted"] - b0["counted"] == 50000 and b1["trend"] - b0["trend"] == 50000
+      and b1["report"] - b0["report"] == 50000, (b0, b1))
+check("bucket extra: To invest goes down by it", b0["invest"] - b1["invest"] == 50000, (b0, b1))
+check("bucket extra: the balance goes up from then on", b0["end"] is None or (b1["end"] - b0["end"] == 50000 and b1["this_end"] - b0["this_end"] == 50000), (b0, b1))
+fs = store.fund_status(dc, store.Tree(dc, last_m), travel["id"], last_m)
+check("bucket extra: listed in its month", [x["note"] for x in fs["extras"]] == ["Bonus"] and fs["extra"] == 50000, fs)
+out = store.add_fund_extra(dc, {"category_id": travel["id"], "amount": -20000, "date": last_m + "-12"})
+check("bucket extra: taking some out counts the other way", bucket_now(last_m)["counted"] - b0["counted"] == 30000)
+store.delete_fund_extra(dc, ex["id"]); store.delete_fund_extra(dc, out["id"])
+check("bucket extra: removing it puts everything back", bucket_now(last_m) == b0, (b0, bucket_now(last_m)))
+expect_error("bucket extra: only a savings bucket", lambda: store.add_fund_extra(dc, {"category_id": next(c["id"] for c in store.categories(dc) if not c["fund"]), "amount": 100}))
+expect_error("bucket extra: needs an amount", lambda: store.add_fund_extra(dc, {"category_id": travel["id"], "amount": 0}))
+half = insights.period_report(dc, last_m + "-01", last_m + "-15")
+days = int(store._month_end(last_m)[-2:])
+check("report: part of a month sets aside its share of days",
+      abs(half["into_buckets"] - rep_m["into_buckets"] * 15 / days) <= len(rep_m["buckets"]), (half["into_buckets"], rep_m["into_buckets"]))
 invest = -dc.execute("""SELECT SUM(l.amount) FROM lines l JOIN categories c ON c.id = l.category_id
                          WHERE c.name='Investing' AND l.date BETWEEN ? AND ?""", (start, today.isoformat())).fetchone()[0]
 check("report: savings categories are saved, not spent", rep["saved"] == invest, (rep["saved"], invest))

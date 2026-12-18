@@ -1,5 +1,10 @@
 # What's new
 
+## 0.10.6
+
+- **Savings buckets in the flow chart.** On Reports, what you set aside in your buckets now shows as **Into buckets**, and what you spent from them comes in as **From buckets** beside your income, since that money was set aside before. A big trip paid from a bucket no longer looks like overspending, and **Left over** now matches To invest.
+- **Put money into a bucket once.** On Budget, **Put money in once…** (or the **+** next to a bucket) adds a one-off amount on top of the monthly one, like a bonus going into Travel. **Take out** moves money out of a bucket without buying anything. It counts in the month of its date: the bucket's balance goes up, and it counts as set aside everywhere, so To invest goes down by it. From a transaction's details, **Put into a bucket…** fills in the date and amount for you.
+
 ## 0.10.5
 
 - **Slice Spending over time however you like.** On Reports, pick categories, accounts or tags (only those, or all except them), switch between what you spent and money in, show months, quarters or years, and start from any year. The headline, the year table and each bar follow what you pick.

@@ -613,10 +613,36 @@ def save_review_settings(conn, data):
 TAX_WORDS = re.compile(r"tax|deduct|hsa|fsa|charit|donat|medical", re.I)
 
 
+def _bucket_map(conn):
+    """Savings buckets that are spending (not savings categories): {category id: its bucket}, subs included."""
+    tree = store.Tree(conn)
+    sav = store.savings_ids(conn)
+    funds = [c for c in tree.cats.values() if c["fund"] and c["kind"] == "expense" and c["id"] not in sav]
+    return funds, {k: f["id"] for f in funds for k in ([f["id"]] if f["parent_id"] else tree.family(f["id"]))}
+
+
+def _set_aside(conn, funds, start, end):
+    """What went into each bucket between two dates: its monthly amount, a part month by its share of days,
+    plus what was put in (or taken out) once on those dates."""
+    a, b = dt.date.fromisoformat(start), dt.date.fromisoformat(end)
+    out = {}
+    for f in funds:
+        rates, total, m = store._fund_rates(conn, f["id"], f["fund_monthly"]), 0, start[:7]
+        while m <= end[:7]:
+            first, last = dt.date.fromisoformat(m + "-01"), dt.date.fromisoformat(store._month_end(m))
+            days = (min(b, last) - max(a, first)).days + 1
+            total += (store._rate_in(rates, m) or 0) * days / ((last - first).days + 1)
+            m = store._month_add(m, 1)
+        out[f["id"]] = round(total) + sum(x["amount"] for x in store.fund_extras(conn, f["id"], start, end))
+    return out
+
+
 def _totals(conn, start, end):
     sav = store.savings_ids(conn)
     cats = {c["id"]: c for c in store.categories(conn)}
+    _, bucket_of = _bucket_map(conn)
     income, spend, saved, n_unc = defaultdict(int), defaultdict(int), 0, 0
+    pulled, pulled_in = defaultdict(int), defaultdict(int)  # spent from each bucket; and by the top category it shows in
     for l in conn.execute("""SELECT l.category_id, l.amount FROM lines l JOIN accounts a ON a.id = l.account_id AND a.track_spending = 1
                               WHERE l.date BETWEEN ? AND ?""", (start, end)):
         c = cats.get(l["category_id"])
@@ -628,8 +654,12 @@ def _totals(conn, start, end):
             income[l["category_id"]] += l["amount"]
         elif c["kind"] == "expense":
             spend[c["parent_id"] or c["id"]] -= l["amount"]
+            if l["category_id"] in bucket_of:
+                pulled[bucket_of[l["category_id"]]] -= l["amount"]
+                pulled_in[c["parent_id"] or c["id"]] -= l["amount"]
     return {"income": dict(income), "spend": dict(spend), "saved": saved, "uncategorized": n_unc,
-            "money_in": sum(income.values()), "spent": sum(spend.values())}
+            "money_in": sum(income.values()), "spent": sum(spend.values()),
+            "pulled": dict(pulled), "pulled_in": dict(pulled_in), "from_buckets": sum(pulled.values())}
 
 
 def period_report(conn, start, end):
@@ -667,11 +697,26 @@ def period_report(conn, start, end):
     def rows_of(d, sign=1):
         return sorted(({"category_id": k, "name": names.get(k, "?"), "amount": v * sign} for k, v in d.items() if v),
                       key=lambda r: -r["amount"])
+    # Savings buckets, counted like the budget: what was set aside in them is money out, what was spent from them
+    # was already set aside. So Left over = money in − spending outside the buckets − set aside − saved (To invest).
+    funds, bucket_of = _bucket_map(conn)
+    into = _set_aside(conn, funds, start, end)
+    fam = defaultdict(list)
+    for k, f in bucket_of.items():
+        fam[f].append(k)
+    buckets = [{"category_id": f["id"], "name": f["name"], "ids": fam[f["id"]], "into": into[f["id"]],
+                "out": cur["pulled"].get(f["id"], 0)} for f in funds]
+    into_total = sum(into.values())
+    spending = rows_of(cur["spend"])
+    for r in spending:
+        r["from_bucket"] = cur["pulled_in"].get(r["category_id"], 0)
     return {"start": start, "end": end, "days": span, "months": months,
             "prev_start": prev_start.isoformat(), "prev_end": prev_end.isoformat(),
             "money_in": cur["money_in"], "spent": cur["spent"], "saved": cur["saved"],
-            "left": cur["money_in"] - cur["spent"] - cur["saved"], "uncategorized": cur["uncategorized"],
-            "income": rows_of(cur["income"]), "spending": rows_of(cur["spend"]),
+            "into_buckets": into_total, "from_buckets": cur["from_buckets"], "buckets": buckets,
+            "left": cur["money_in"] - (cur["spent"] - cur["from_buckets"]) - into_total - cur["saved"],
+            "uncategorized": cur["uncategorized"],
+            "income": rows_of(cur["income"]), "spending": spending,
             "before": {"money_in": prev["money_in"], "spent": prev["spent"], "saved": prev["saved"],
                        "spending": {k: v for k, v in prev["spend"].items()}},
             "tags": tags, "tax": tax}
@@ -782,6 +827,9 @@ def report_csv(conn, start, end):
     w.writerow(["period", f"{r['start']} to {r['end']}", "", "", "", f"{r['prev_start']} to {r['prev_end']}"])
     for k, label in (("money_in", "Money in"), ("spent", "Spent"), ("saved", "Saved and invested")):
         w.writerow(["totals", label, money(r[k]), money(r[k] / r["months"]), "", money(r["before"][k])])
+    if r["buckets"]:
+        w.writerow(["totals", "Spent from buckets", money(r["from_buckets"]), money(r["from_buckets"] / r["months"]), "", ""])
+        w.writerow(["totals", "Into buckets", money(r["into_buckets"]), money(r["into_buckets"] / r["months"]), "", ""])
     w.writerow(["totals", "Left over", money(r["left"]), money(r["left"] / r["months"]), "", ""])
     for x in r["income"]:
         w.writerow(["income", x["name"], money(x["amount"]), money(x["amount"] / r["months"]), "", ""])

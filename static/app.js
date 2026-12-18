@@ -1201,6 +1201,9 @@ function txModal(t, onDone) {
     !isNew && btn('Make a rule…', () => ruleModal({ match_text: ruleKey(t.original_description || t.payee), category_id: t.category_id, example_amount: t.amount, example_id: t.id })),
     !isNew && btn('Split…', () => splitModal(t, () => onDone && onDone())),
     !isNew && btn('Repeats…', () => repeatsModal(t)),
+    !isNew && state.categories.some((c) => c.fund) && btn('Put into a bucket…', () => bucketExtraModal({
+      amount: Math.abs(t.amount), date: t.date, note: t.payee, transaction_id: t.id, out: false,
+      counted: (() => { const c = catById(t.category_id); return c && ['expense', 'income'].includes(c.kind) ? c.name : null; })() })),
     btn('Cancel', () => close()),
     btn(isNew ? 'Add' : 'Save', save, 'primary'),
   ];
@@ -1541,7 +1544,8 @@ async function renderBudget(params) {
     return h('div', { class: 'bar' + (pct > 1 ? ' over' : ''), title: `${Math.round(pct * 100)}% used` }, h('i', { style: `width:${Math.min(100, pct * 100)}%` }));
   }
   function budgetInput(r, label, after) {
-    const input = h('input', { class: 'cell money', inputmode: 'decimal', value: r.budget ? dollars(r.budget) : '', placeholder: '—', 'aria-label': `${label} for ${r.name}`,
+    const shownBudget = r.fund ? r.fund.monthly : r.budget;  // a bucket's budget this month also holds what was put in once
+    const input = h('input', { class: 'cell money', inputmode: 'decimal', value: shownBudget ? dollars(shownBudget) : '', placeholder: '—', 'aria-label': `${label} for ${r.name}`,
       onchange: async () => {
         const cents = toCents(input.value);
         if (r.fund) {  // a savings bucket: this is what goes in each month
@@ -1574,7 +1578,8 @@ async function renderBudget(params) {
     const left = h('td', { class: 'num' }), bar = h('td');
     const input = budgetInput(r, 'Budget', paintAll);
     if (r.seasonal) input.title = `Seasonal: ${MONTH_NAMES[Number(month.slice(5)) - 1]}’s budget. A number you type here is used every ${MONTH_NAMES[Number(month.slice(5)) - 1]}; clear it to go back to your history. The budget type button shows all 12 months.`;
-    if (r.fund) input.title = 'Savings bucket: what goes into it each month. This is what counts toward your budget.';
+    if (r.fund) input.title = 'Savings bucket: what goes into it each month. This is what counts toward your budget.' +
+      (r.fund.extra ? ` This month also counts ${money(Math.abs(r.fund.extra))} ${r.fund.extra > 0 ? 'put in' : 'taken out'} once.` : '');
     const typeBtn = h('button', { class: 'icon' + (r.seasonal || r.fund ? ' on' : ''), title: 'Budget type: the same every month, seasonal, or a savings bucket',
       'aria-label': `Budget type for ${r.name}`, onclick: () => budgetTypeModal(r) }, budgetTypeIcon());
     // A savings bucket counts what goes in; its own row shows the real spending and the balance.
@@ -1663,21 +1668,70 @@ function fundsCard(funds, month) {
   };
   return h('div', { class: 'card', style: 'margin-bottom:14px' },
     h('div', { style: 'display:flex; align-items:baseline; gap:10px' }, h('b', {}, 'Savings buckets'),
-      h('span', { class: 'muted small' }, `${monthLabel(month)}: what goes in counts toward the budget; what's spent from a bucket comes off its balance instead of counting as over budget. “To move” is what you've spent from it since you last moved money from savings to checking.`)),
+      h('span', { class: 'muted small', style: 'flex:1' }, `${monthLabel(month)}: what goes in counts toward the budget; what's spent from a bucket comes off its balance instead of counting as over budget. “To move” is what you've spent from it since you last moved money from savings to checking.`),
+      btn('Put money in once…', () => bucketExtraModal({ date: now ? state.today : `${month}-01` }))),
     h('table', { class: 'small', style: 'margin-top:6px' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Bucket'), h('th', { class: 'num' }, 'Start of month'), h('th', { class: 'num' }, 'Put in'),
         h('th', { class: 'num' }, 'Spent'), h('th', { class: 'num' }, 'Balance'), h('th', { class: 'num' }, 'To move to checking'))),
       h('tbody', {}, funds.map((r) => h('tr', {},
         h('td', {}, r.name),
         cell(r.fund.start, 'muted'),
-        cell(r.fund.added, 'pos'),
+        h('td', { class: 'num', style: 'white-space:nowrap' },
+          h('span', { class: 'pos', title: r.fund.extra ? `${money(r.fund.monthly)} a month, ${r.fund.extra > 0 ? 'plus' : 'less'} ${money(Math.abs(r.fund.extra))} once` : '' },
+            money(r.fund.added, true), r.fund.extra ? '*' : ''),
+          ' ', Object.assign(btn('+', () => bucketExtraModal({ category_id: r.category_id, date: now ? state.today : `${month}-01` }), 'link'),
+            { title: `Put money into ${r.name} once, or take some out` })),
         h('td', { class: 'num' }, h('a', { href: `#/transactions?month=${month}&category_id=${r.category_id}` }, money(r.fund.spent, true))),
         r.fund.end == null ? h('td', { class: 'num' }, h('a', { href: 'javascript:void 0', onclick: () => budgetTypeModal(r) }, 'set balance'))
           : h('td', { class: 'num ' + (r.fund.end < 0 ? 'neg' : ''),
             title: now && r.fund.owed ? `Until you move the ${money(r.fund.owed)}, your bank shows about ${money(r.fund.end + r.fund.owed)}` : '' }, money(r.fund.end, true)),
         owedCell(r))))),
+    funds.some((r) => r.fund.extras.length) ? h('div', { class: 'small', style: 'margin:6px 0 0' },
+      h('span', { class: 'muted' }, '* Put in or taken out once this month: '),
+      funds.flatMap((r) => r.fund.extras.map((x) => h('span', { style: 'margin-right:12px; white-space:nowrap' },
+        `${r.name} ${x.amount > 0 ? '+' : '−'}${money(Math.abs(x.amount))}`, x.note ? h('span', { class: 'muted' }, ` (${x.note})`) : null,
+        ' ', h('span', { class: 'muted' }, shortDate(x.date)), ' ',
+        btn('Remove', async () => {
+          if (!confirm(`Remove ${money(Math.abs(x.amount))} ${x.amount > 0 ? 'put into' : 'taken out of'} ${r.name}?`)) return;
+          try { await api('DELETE', `/api/fund-extras/${x.id}`); toast('Removed.'); render(); } catch (e) { fail(e); }
+        }, 'link'))))) : null,
     funds.some((r) => r.fund.owed) ? h('p', { class: 'muted small', style: 'margin:6px 0 0' },
       `Total to move: ${money(funds.reduce((s, r) => s + (r.fund.owed || 0), 0))}. After the transfer, click Moved so the next amount starts from that day.`) : null);
+}
+
+/** Put money into a savings bucket once (a bonus, a gift), or take some out without buying anything. It counts in
+ *  the month it's dated, on top of the monthly amount: the bucket's balance, its budget, Trends, Reports and To invest. */
+function bucketExtraModal(pre = {}) {
+  const funds = state.categories.filter((c) => c.fund);
+  if (!funds.length) return toast('Make a category a savings bucket first (Budget page, budget type button).');
+  const which = h('select', { 'aria-label': 'Bucket' }, funds.map((c) => h('option', { value: c.id, selected: c.id === pre.category_id || null }, c.parent_name ? `${c.parent_name} › ${c.name}` : c.name)));
+  let out = !!pre.out;
+  const dir = h('div', { class: 'seg', role: 'group', 'aria-label': 'Put in or take out' });
+  const paint = () => dir.replaceChildren(...[[false, 'Put in'], [true, 'Take out']].map(([v, t]) =>
+    h('button', { type: 'button', class: out === v ? 'on' : '', 'aria-pressed': String(out === v), onclick: () => { out = v; paint(); } }, t)));
+  paint();
+  const amount = h('input', { type: 'text', inputmode: 'decimal', value: pre.amount ? dollars(pre.amount) : '', placeholder: '500.00', 'aria-label': 'Amount' });
+  const date = h('input', { type: 'date', value: pre.date || state.today, 'aria-label': 'Date' });
+  const note = h('input', { type: 'text', value: pre.note || '', maxlength: 200, placeholder: 'Bonus', 'aria-label': 'Note' });
+  const close = modal('Put money into a bucket, once', h('div', {},
+    h('p', { class: 'muted small', style: 'margin-top:0' }, 'On top of its monthly amount. It counts as set aside in the month of its date: the bucket’s balance and budget go up, and To invest goes down by it. Take out is for moving money out of a bucket without buying anything.'),
+    pre.transaction_id ? h('p', { class: 'small', style: 'margin-top:0' }, `From the transaction “${pre.note || ''}” on ${shortDate(pre.date)}. The transaction itself stays as it is.`) : null,
+    pre.counted ? h('div', { class: 'alert', style: 'margin:0 0 10px' }, `It’s in ${pre.counted}, so it already counts there. Give it a transfer category (like a move to savings) so it isn’t counted twice.`) : null,
+    field('Bucket', which), h('div', { style: 'margin:4px 0 10px' }, dir), field('Amount', amount), field('Date', date), field('Note (optional)', note)), [
+    btn('Cancel', () => close()),
+    btn('Save', async () => {
+      const c = toCents(amount.value);
+      if (!c || c < 0) { amount.focus(); return toast('Enter an amount above zero.'); }
+      try {
+        await api('POST', '/api/fund-extras', { category_id: Number(which.value), amount: out ? -c : c, date: date.value || state.today,
+          note: note.value, transaction_id: pre.transaction_id || null });
+        close();
+        const name = which.selectedOptions[0].textContent;
+        toast(out ? `${money(c)} taken out of ${name}.` : `${money(c)} put into ${name}.`);
+        if (location.hash.startsWith('#/budget')) render();
+      } catch (e) { fail(e); }
+    }, 'primary')]);
+  amount.focus();
 }
 
 /** Record that money was moved out of a bucket to cover its purchases. The balance doesn't change: they're already taken off. */

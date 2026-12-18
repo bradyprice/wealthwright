@@ -626,13 +626,15 @@ async function renderReports(params) {
     h('div', { class: 'toolbar noprint' }, seg, state.report.range === 'custom' ? [from, h('span', { class: 'muted' }, 'to'), to] : null),
     h('p', { class: 'printonly' }, `${fullDay(d.start)} to ${fullDay(d.end)}`),
     tiles([['Money in', money(d.money_in, true), vs(d.money_in, d.before.money_in)],
-      ['Spent', money(d.spent, true), vs(d.spent, d.before.spent)],
+      ['Spent', money(d.spent, true), [d.from_buckets ? `${money(d.from_buckets, true)} from buckets` : '', vs(d.spent, d.before.spent)].filter(Boolean).join(' · ')],
+      d.buckets.length ? ['Into buckets', money(d.into_buckets, true), 'set aside for later'] : null,
       ['Saved and invested', money(d.saved, true), d.money_in ? `${Math.round((d.saved / d.money_in) * 100)}% of money in` : ''],
-      ['Left over', money(d.left, true), 'money in − spent − saved', d.left < 0 ? 'bad' : '']]),
+      ['Left over', money(d.left, true), d.buckets.length ? 'money in − spending − set aside − saved' : 'money in − spent − saved', d.left < 0 ? 'bad' : '']]),
     d.uncategorized ? h('div', { class: 'alert' }, h('span', {}, `${plural(d.uncategorized, 'transaction')} in this period ${d.uncategorized === 1 ? 'has' : 'have'} no category, so ${d.uncategorized === 1 ? 'it isn’t' : 'they aren’t'} counted here.`),
       h('a', { href: txLink({ category_id: 'none' }) }, 'Categorize')) : null,
     h('div', { class: 'card', style: 'margin-bottom:14px' }, h('h2', {}, `Where the money went, ${label || `${fullDay(d.start)} to ${fullDay(d.end)}`}`),
-      d.money_in || d.spent ? [flowWrap, h('p', { class: 'small muted noprint', style: 'margin:6px 0 0' }, 'Click a category to see its transactions.')]
+      d.money_in || d.spent ? [flowWrap, h('p', { class: 'small muted noprint', style: 'margin:6px 0 0' }, 'Click a category to see its transactions.' +
+        (d.buckets.length ? ' Savings buckets count like your budget: what you set aside goes out on the right; what you spent from them comes in on the left, since it was set aside before.' : ''))]
         : h('p', { class: 'muted' }, 'Nothing in this period.')),
     historyCard(d),
     h('div', { class: 'grid two' },
@@ -869,11 +871,16 @@ function drawFlow(svg, d) {
   const W = svg.clientWidth || svg.parentNode.clientWidth || 700, narrow = W < 560;
   // Each one opens its transactions for these dates (ids: the categories it stands for).
   const src = d.income.filter((r) => r.amount > 0).map((r) => ({ name: r.name, v: r.amount, color: 'var(--chart-1)', ids: [r.category_id] }));
-  let dst = d.spending.filter((r) => r.amount > 0).map((r) => ({ name: r.name, v: r.amount, color: 'var(--chart-2)', ids: [r.category_id] }));
+  // Savings buckets: spent from them comes in beside income (it was set aside before); what's set aside goes out.
+  const bList = (k) => d.buckets.filter((b) => b[k] > 0).map((b) => `${b.name} ${money(b[k], true)}`).join(', ');
+  if (d.from_buckets > 0) src.push({ name: 'From buckets', v: d.from_buckets, color: 'var(--chart-5)', more: bList('out'), ids: d.buckets.flatMap((b) => b.ids) });
+  let dst = d.spending.filter((r) => r.amount > 0).map((r) => ({ name: r.name, v: r.amount, color: 'var(--chart-2)', ids: [r.category_id],
+    sub: r.from_bucket > 0 ? (r.from_bucket >= r.amount ? 'from a bucket' : `${money(r.from_bucket, true)} from a bucket`) : '' }));
   if (dst.length > 7) {
     const rest = dst.slice(6).reduce((a, x) => a + x.v, 0);
     dst = dst.slice(0, 6).concat([{ name: `${dst.length - 6} more`, v: rest, color: 'var(--chart-2)', ids: dst.slice(6).flatMap((x) => x.ids) }]);
   }
+  if (d.into_buckets > 0) dst.push({ name: 'Into buckets', v: d.into_buckets, color: 'var(--chart-5)', more: bList('into'), href: '#/budget' });
   const savingIds = state.categories.filter((c) => c.savings).map((c) => c.id);
   if (d.saved > 0) dst.push({ name: 'Saved and invested', v: d.saved, color: 'var(--chart-4)', ids: savingIds });
   if (d.left > 0) dst.push({ name: 'Left over', v: d.left, color: 'var(--chart-3)' });
@@ -884,27 +891,31 @@ function drawFlow(svg, d) {
   const gap = 6, bw = 12, H = Math.max(260, Math.max(src.length, dst.length) * 40);
   const lw = narrow ? 96 : 150, rw = narrow ? 124 : 210, cx = W / 2 - bw / 2, x0 = lw, x2 = W - rw - bw;
   const k = (H - 20 - gap * (Math.max(src.length, dst.length) - 1)) / total;
-  const place = (arr) => { let y = 10; return arr.map((x) => { const o = { ...x, y, h: Math.max(2, x.v * k) }; y += o.h + gap; return o; }); };
-  const L = place(src), R = place(dst), midH = total * k, midY = (H - midH) / 2;
+  // Small flows still get room for their label, which can make the chart a little taller.
+  let bottom = 0;
+  const place = (arr) => { let y = 10; return arr.map((x) => { const o = { ...x, y, h: Math.max(2, x.v * k) }; y += Math.max(o.h, 16) + gap; bottom = Math.max(bottom, y); return o; }); };
+  const L = place(src), R = place(dst), HH = Math.max(H, bottom + 4), midH = total * k, midY = (HH - midH) / 2;
   const band = (x1, y1, h1, xb, y2, h2, color) => {
     const m = (x1 + xb) / 2;
     return svgEl('path', { d: `M${x1},${y1} C${m},${y1} ${m},${y2} ${xb},${y2} V${y2 + h2} C${m},${y2 + h2} ${m},${y1 + h1} ${x1},${y1 + h1} Z`, fill: color, opacity: '.28' });
   };
   /** A flow, its bar and its labels: a link to its transactions when it has categories behind it. */
   const node = (x, parts) => {
-    const tip = svgEl('title', {}, `${x.name}: ${money(x.v, true)}${x.ids && x.ids.length ? ' · click to see the transactions' : ''}`);
-    if (!x.ids || !x.ids.length) return svgEl('g', {}, tip, parts);
-    const href = '#/transactions?' + new URLSearchParams({ start: d.start, end: d.end, category_id: x.ids.join(',') });
-    return svgEl('a', { href, class: 'flowlink', 'aria-label': `${x.name}, ${money(x.v, true)}: see the transactions` }, tip, parts);
+    const go = x.href ? ' · click to see your buckets' : x.ids && x.ids.length ? ' · click to see the transactions' : '';
+    const tip = svgEl('title', {}, `${x.name}: ${money(x.v, true)}${x.more ? ` (${x.more})` : ''}${go}`);
+    if (!x.href && (!x.ids || !x.ids.length)) return svgEl('g', {}, tip, parts);
+    const href = x.href || '#/transactions?' + new URLSearchParams({ start: d.start, end: d.end, category_id: x.ids.join(',') });
+    return svgEl('a', { href, class: 'flowlink', 'aria-label': `${x.name}, ${money(x.v, true)}${go ? ': ' + go.slice(3) : ''}` }, tip, parts);
   };
   const kids = [];
   let my = midY;
   for (const x of L) {
-    const hh = x.v * k;
+    const hh = x.v * k, small = x.h < 22;
     kids.push(node(x, [band(x0 + bw, x.y, x.h, cx, my, hh, x.color),
       svgEl('rect', { x: x0, y: x.y, width: bw, height: x.h, rx: 3, fill: x.color }),
-      svgEl('text', { x: x0 - 8, y: x.y + x.h / 2 - 2, 'text-anchor': 'end', 'font-size': 12, fill: 'var(--text)' }, x.name),
-      svgEl('text', { x: x0 - 8, y: x.y + x.h / 2 + 12, 'text-anchor': 'end', 'font-size': 11, fill: 'var(--muted)' }, money(x.v, true))]));
+      svgEl('text', { x: x0 - 8, y: x.y + x.h / 2 + (small ? 4 : -2), 'text-anchor': 'end', 'font-size': 12, fill: 'var(--text)' }, x.name,
+        small ? svgEl('tspan', { fill: 'var(--muted)', 'font-size': 11 }, ` ${money(x.v, true)}`) : null),
+      small ? null : svgEl('text', { x: x0 - 8, y: x.y + x.h / 2 + 12, 'text-anchor': 'end', 'font-size': 11, fill: 'var(--muted)' }, money(x.v, true))]));
     my += hh;
   }
   kids.push(svgEl('rect', { x: cx, y: midY, width: bw, height: midH, rx: 3, fill: 'var(--text)', opacity: '.7' }));
@@ -915,11 +926,11 @@ function drawFlow(svg, d) {
       svgEl('rect', { x: x2, y: x.y, width: bw, height: x.h, rx: 3, fill: x.color }),
       svgEl('text', { x: x2 + bw + 8, y: x.y + x.h / 2 + (small ? 4 : -2), 'font-size': 12, fill: 'var(--text)' }, x.name,
         small ? svgEl('tspan', { fill: 'var(--muted)', 'font-size': 11 }, ` ${money(x.v, true)}`) : null),
-      small ? null : svgEl('text', { x: x2 + bw + 8, y: x.y + x.h / 2 + 12, 'font-size': 11, fill: 'var(--muted)' }, `${money(x.v, true)} · ${Math.round((x.v / total) * 100)}%`)]));
+      small ? null : svgEl('text', { x: x2 + bw + 8, y: x.y + x.h / 2 + 12, 'font-size': 11, fill: 'var(--muted)' }, `${money(x.v, true)} · ${x.sub || Math.round((x.v / total) * 100) + '%'}`)]));
     my += hh;
   }
-  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  svg.setAttribute('height', H);
+  svg.setAttribute('viewBox', `0 0 ${W} ${HH}`);
+  svg.setAttribute('height', HH);
   svg.replaceChildren(...kids);
 }
 
