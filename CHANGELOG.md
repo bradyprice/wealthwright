@@ -1,5 +1,9 @@
 # What's new
 
+## 0.10.7
+
+- **Put money into a bucket from the Checklist.** Each savings bucket item on the Checklist now has a **Put money in once…** button next to what to move to checking, for a bonus or gift going into that bucket.
+
 ## 0.10.6
 
 - **Savings buckets in the flow chart.** On Reports, what you set aside in your buckets now shows as **Into buckets**, and what you spent from them comes in as **From buckets** beside your income, since that money was set aside before. A big trip paid from a bucket no longer looks like overspending, and **Left over** now matches To invest.

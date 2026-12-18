@@ -1402,11 +1402,15 @@ async function renderChecklist() {
         x.uncategorized ? h('span', { class: 'muted' }, ` · ${x.uncategorized} uncategorized not counted yet`) : null,
         ' · ', h('a', { href: '#/reports?tab=months' }, 'see the trend'));
     }
-    if (it.auto && it.auto.startsWith('bucket:') && x.owed) {
-      return h('div', { class: 'ck-hint todo' }, 'Move ', h('b', {}, money(x.owed)), ` to checking (spent since ${shortDate(x.since)}) · `, h('a', { href: '#/budget' }, 'Budget'));
+    // A bucket: what to move out of it, and a way to put money in (or take some out) once, like a bonus.
+    const bucket = it.auto && it.auto.startsWith('bucket:') ? Number(it.auto.slice(7)) : null;
+    const once = bucket ? [' · ', Object.assign(btn('Put money in once…', () => bucketExtraModal({ category_id: bucket }), 'link'),
+      { title: 'A one-off amount on top of the monthly one, like a bonus or a gift' })] : null;
+    if (bucket && x.owed) {
+      return h('div', { class: 'ck-hint todo' }, 'Move ', h('b', {}, money(x.owed)), ` to checking (spent since ${shortDate(x.since)}) · `, h('a', { href: '#/budget' }, 'Budget'), once);
     }
     return h('div', { class: 'ck-hint ' + (x.ok ? 'ok' : x.ok === false ? 'todo' : '') }, (x.ok ? '✓ ' : '') + x.text,
-      it.auto === 'balances' ? [' · ', btn('Update balances', updateBalancesModal, 'link')] : null);
+      it.auto === 'balances' ? [' · ', btn('Update balances', updateBalancesModal, 'link')] : null, once);
   }
 
   function itemEl(it) {
@@ -1728,7 +1732,7 @@ function bucketExtraModal(pre = {}) {
         close();
         const name = which.selectedOptions[0].textContent;
         toast(out ? `${money(c)} taken out of ${name}.` : `${money(c)} put into ${name}.`);
-        if (location.hash.startsWith('#/budget')) render();
+        if (/^#\/(budget|checklist)/.test(location.hash)) render();
       } catch (e) { fail(e); }
     }, 'primary')]);
   amount.focus();

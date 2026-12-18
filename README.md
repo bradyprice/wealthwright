@@ -167,7 +167,7 @@ Categories have two levels: a top-level category (Food) and its sub-categories (
 
 ## Checklist
 
-**Checklist** holds your own finance routine: weekly items that start fresh every Monday, and end-of-month items (for last month until the 25th, then this month). Tick items off as you go. **Edit list** lets you add, reword, reorder or delete items, set how often each one comes up, and add links (one per line, `Label | https://…`, or `#/import` for a page in Wealthwright). Some items show a live note from your data: accounts that haven't been imported in over a week, accounts whose balance is over a week old, how many transactions are uncategorized, what to move out of each savings bucket, and how much is left to invest. The list and its links are kept in your Wealthwright data file, not in the code.
+**Checklist** holds your own finance routine: weekly items that start fresh every Monday, and end-of-month items (for last month until the 25th, then this month). Tick items off as you go. **Edit list** lets you add, reword, reorder or delete items, set how often each one comes up, and add links (one per line, `Label | https://…`, or `#/import` for a page in Wealthwright). Some items show a live note from your data: accounts that haven't been imported in over a week, accounts whose balance is over a week old, how many transactions are uncategorized, what to move out of each savings bucket (with **Put money in once…** beside it, for a bonus or gift going into that bucket), and how much is left to invest. The list and its links are kept in your Wealthwright data file, not in the code.
 
 ## To invest
 
