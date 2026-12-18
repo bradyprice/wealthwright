@@ -73,6 +73,8 @@ Open **Wealthwright demo** from the Start menu (or **Start demo.cmd**, or `pytho
 **Bills & subscriptions** is everything you pay for regularly, on any account or card: monthly bills, subscriptions, and charges that come once or twice a year (a membership, a car registration). It's sorted by what each one costs a year, most expensive first, with the totals a month and a year above, so you can decide what's worth keeping.
 
 - Click a row to see its past charges. A price rise shows as **Up $2.00**.
+- **Your share…** is for a bill you split with someone: say what part is yours, as a percentage or a fixed amount. The totals then count only your part. Cash flow still shows the whole charge, since that's what leaves the account.
+- Two fixed amounts paid to the same place each month (two contributions to one plan, say) show as two bills, each with its own date. A month you paid them together counts for both.
 - **Not recurring** takes something off both tabs; it's listed at the bottom to put back. Something missing? Open the transaction's details (⋯) and choose **Repeats…**.
 
 **Cash flow** is for keeping your checking account from running low. It shows one account (pick which, if you have more than one) over the next 30, 60 or 90 days: a chart of where its balance is heading, and each paycheck, bill, transfer and card payment coming in or going out, with the balance after each.

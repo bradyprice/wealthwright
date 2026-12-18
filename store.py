@@ -213,6 +213,11 @@ CREATE TABLE IF NOT EXISTS transaction_tags (
 CREATE INDEX IF NOT EXISTS ix_txn_tags_tag ON transaction_tags(tag_id);
 -- What you said about a recurring charge (see insights.py): 'not' = not recurring; 'yes' = keep tracking it,
 -- with `cadence` when you said how often it repeats yourself. key = account id : payee words : in/out.
+CREATE TABLE IF NOT EXISTS recurring_shares (
+  key TEXT PRIMARY KEY,   -- a recurring item's key: your part of a bill you split with someone
+  pct INTEGER,            -- as a percentage, or
+  cents INTEGER           -- as a fixed amount each time
+);
 CREATE TABLE IF NOT EXISTS recurring_marks (
   key TEXT PRIMARY KEY,
   status TEXT NOT NULL,

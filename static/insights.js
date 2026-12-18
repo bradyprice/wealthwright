@@ -152,7 +152,7 @@ async function renderRecurring(params) {
 
 /** Every bill and subscription, on any account, most expensive first: what you pay regularly, to decide what to keep. */
 function billsTab(rec) {
-  const yearly = (r) => -r.usual * r.per_year;
+  const yearly = (r) => -(r.mine ?? r.usual) * r.per_year;  // your share of it, when you split it with someone
   const bills = rec.filter((r) => r.group === 'bill' || r.group === 'yearly').sort((a, b) => yearly(b) - yearly(a));
   if (!bills.length) {
     return h('div', { class: 'card empty' }, h('h2', {}, 'No bills found yet'),
@@ -161,6 +161,7 @@ function billsTab(rec) {
   const perYear = bills.reduce((s, r) => s + yearly(r), 0);
   const often = bills.filter((r) => r.per_year >= 12), rare = bills.filter((r) => r.per_year < 12);
   const sum = (rs) => rs.reduce((s, r) => s + yearly(r), 0);
+  const shared = bills.some((r) => r.share);
   const rows = bills.map((r) => {
     const detail = h('tr', { class: 'detail', hidden: true }, h('td', { colspan: 6 }, recurringHistory(r)));
     const row = h('tr', { class: 'click', tabindex: 0, 'aria-expanded': 'false',
@@ -171,15 +172,19 @@ function billsTab(rec) {
         `${r.change.to < r.change.from ? 'Up' : 'Down'} ${money(Math.abs(r.change.to - r.change.from))}`) : null,
       h('div', { class: 'muted small' }, [r.account, r.category].filter(Boolean).join(' · '))),
     h('td', {}, r.how, r.days ? h('div', { class: 'muted small' }, `the ${r.days.map(ordinal).join(' and ')}`) : null),
-    h('td', { class: 'num' }, r.varies ? h('span', { class: 'muted small' }, 'about ') : null, money(-r.usual)),
-    h('td', {}, dayLabel(r.next)),
-    h('td', { class: 'num' }, h('b', {}, money(yearly(r), true)), r.per_year !== 12 ? h('div', { class: 'muted small' }, `${money(yearly(r) / 12, true)} a month`) : null),
-    h('td', { class: 'num' }, btn('Not recurring', () => setRecurring(r.key, 'not', r.name), 'link')));
+    h('td', { class: 'num' }, r.varies ? h('span', { class: 'muted small' }, 'about ') : null, money(-r.usual),
+      r.share ? h('div', { class: 'muted small' }, `your share ${money(-r.mine)}`) : null),
+    h('td', { class: 'nowrap' }, dayLabel(r.next)),
+    h('td', { class: 'num' }, h('b', {}, money(yearly(r), true)),
+      r.share ? h('div', { class: 'muted small' }, `of ${money(-r.usual * r.per_year, true)}`) : null,
+      r.per_year !== 12 ? h('div', { class: 'muted small' }, `${money(yearly(r) / 12, true)} a month`) : null),
+    h('td', { class: 'num nowrap' }, btn(r.share ? 'Shared' : 'Your share…', () => shareModal(r), 'link'),
+      btn('Not recurring', () => setRecurring(r.key, 'not', r.name), 'link')));
     return [row, detail];
   });
   return [
     h('p', { class: 'muted', style: 'margin-top:0' }, 'Everything you pay for regularly, on any account or card, most expensive first. Click one to see its past charges.'),
-    tiles([['A month', money(perYear / 12, true), 'with yearly ones spread out'],
+    tiles([['A month', money(perYear / 12, true), shared ? 'yearly ones spread out, your share of shared ones' : 'with yearly ones spread out'],
       ['A year', money(perYear, true), plural(bills.length, 'bill and subscription', 'bills and subscriptions')],
       ['Monthly or more often', money(sum(often), true), `a year, from ${plural(often.length, 'bill')}`],
       ['Every few months or yearly', money(sum(rare), true), `a year, from ${plural(rare.length, 'bill')}`]]),
@@ -188,6 +193,39 @@ function billsTab(rec) {
         h('th', { class: 'num' }, 'A year'), h('th'))),
       h('tbody', {}, rows))),
   ];
+}
+
+/** Your part of a bill you split with someone: a percentage or a fixed amount each time. */
+function shareModal(r) {
+  const each = -r.usual;
+  const how = h('select', {}, h('option', { value: 'all' }, 'All of it'), h('option', { value: 'pct' }, 'A percentage'),
+    h('option', { value: 'cents' }, 'A fixed amount each time'));
+  how.value = r.share ? (r.share.pct ? 'pct' : 'cents') : 'pct';
+  const pct = h('input', { type: 'number', min: '1', max: '99', step: '1', value: String(r.share && r.share.pct ? r.share.pct : 50) });
+  const amt = h('input', { type: 'text', inputmode: 'decimal', value: dollars(r.share && r.share.cents ? r.share.cents : Math.round(each / 2)) });
+  const pctF = field('Your share (%)', pct), amtF = field('Amount each time', amt);
+  const note = h('p', { class: 'muted small full', style: 'margin:0' });
+  const mine = () => (how.value === 'pct' ? Math.round(each * Number(pct.value) / 100)
+    : how.value === 'cents' ? Math.min(toCents(amt.value) || 0, each) : each);
+  const paint = () => {
+    pctF.classList.toggle('hidden', how.value !== 'pct');
+    amtF.classList.toggle('hidden', how.value !== 'cents');
+    note.textContent = `You pay ${money(mine())} of ${money(each)} each time: ${money(mine() * r.per_year, true)} a year.`;
+  };
+  for (const el of [how, pct, amt]) el.addEventListener('input', paint);
+  paint();
+  const close = modal(`Your share of ${r.name}`, h('div', { class: 'form' },
+    h('p', { class: 'muted small full', style: 'margin-top:0' },
+      'For a bill you split with someone. Bills & subscriptions then counts only your part; Cash flow still shows the whole charge, since that’s what leaves the account.'),
+    field('You pay', how, 'full'), pctF, amtF, note), [
+    btn('Cancel', () => close()),
+    btn('Save', async () => {
+      const body = { key: r.key };
+      if (how.value === 'pct') body.pct = Number(pct.value);
+      if (how.value === 'cents') body.cents = toCents(amt.value);
+      if (how.value === 'cents' && !(body.cents > 0)) return fail('Type how much you pay each time.');
+      try { await api('PUT', '/api/recurring/share', body); close(); toast('Saved.'); render(); } catch (e) { fail(e); }
+    }, 'primary')]);
 }
 
 /** One account (checking, usually): where its balance is heading, and each thing coming in or going out. */

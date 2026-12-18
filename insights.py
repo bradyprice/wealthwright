@@ -2,8 +2,8 @@
 stretch of dates, and checking accounts against their statements.
 
 Everything here is worked out from the transactions each time it's asked for. What's kept is only what you
-said: recurring_marks ("not recurring", or how often something repeats), review_seen (what you've looked at)
-and statements (balances to check against). All amounts are integer cents.
+said: recurring_marks ("not recurring", or how often something repeats), recurring_shares (your part of a shared
+bill), review_seen (what you've looked at) and statements (balances to check against). All amounts are integer cents.
 """
 import datetime as dt
 import re
@@ -92,6 +92,34 @@ def mark(conn, key, status, cadence=None):
     conn.commit()
 
 
+def save_share(conn, key, pct=None, cents=None):
+    """Your part of a bill you split with someone: a percentage or a fixed amount each time. Neither: all of it."""
+    key = str(key or "")
+    if not key:
+        raise UserError("Pick a bill.")
+    if pct not in (None, ""):
+        if not str(pct).isdigit() or not 1 <= int(pct) <= 99:
+            raise UserError("Your share has to be between 1% and 99%.")
+        conn.execute("INSERT OR REPLACE INTO recurring_shares(key, pct, cents) VALUES (?,?,NULL)", (key, int(pct)))
+    elif cents not in (None, ""):
+        if not isinstance(cents, int) or cents <= 0:
+            raise UserError("Type how much you pay each time.")
+        conn.execute("INSERT OR REPLACE INTO recurring_shares(key, pct, cents) VALUES (?,NULL,?)", (key, cents))
+    else:
+        conn.execute("DELETE FROM recurring_shares WHERE key=?", (key,))
+    conn.commit()
+
+
+def _apply_share(r, s):
+    """r['mine']: what's yours of each charge."""
+    r["share"], r["mine"] = None, r["usual"]
+    if s and s["pct"]:
+        r["share"], r["mine"] = {"pct": s["pct"]}, round(r["usual"] * s["pct"] / 100)
+    elif s and s["cents"]:
+        r["share"] = {"cents": s["cents"]}
+        r["mine"] = min(s["cents"], abs(r["usual"])) * (-1 if r["usual"] < 0 else 1)
+
+
 def mark_transaction(conn, txn_id, cadence):
     """'Repeats…' on a transaction: it's recurring, this often."""
     t = conn.execute("SELECT account_id, payee, amount FROM transactions WHERE id=?", (txn_id,)).fetchone()
@@ -115,6 +143,27 @@ def _groups(conn, today):
         t["savings"] = t["category_id"] in sav
         groups[key_of(t["account_id"], t["payee"], t["amount"])].append(t)
     return groups
+
+
+def _lanes(ts):
+    """A payee paid two or more fixed amounts in the same months (two contributions to one plan, say): one list
+    per amount, so each is its own bill. A payment of them all at once counts for each. None for a single charge,
+    including one whose price changed (its amounts come one after another, never in the same month)."""
+    n = Counter(t["amount"] for t in ts)
+    amounts = [a for a, c in n.items() if c >= 3]
+    total = sum(amounts)
+    lanes = [a for a in amounts if not (len(amounts) >= 3 and 2 * a == total)]  # drop the "all at once" amount
+    if len(lanes) < 2:
+        return None
+    whole = sum(lanes)
+    months = defaultdict(set)
+    for t in ts:
+        months[t["date"][:7]].add(t["amount"])
+    together = sum(whole in months[m] or sum(a in months[m] for a in lanes) >= 2 for m in sorted(months)[-4:])
+    if together < 2:
+        return None
+    return [(a, sorted([t for t in ts if t["amount"] == a] + [dict(t, amount=a) for t in ts if t["amount"] == whole],
+                       key=lambda t: (t["date"], t["id"]))) for a in sorted(lanes)]
 
 
 def _series(key, ts, today, said):
@@ -187,16 +236,28 @@ def find(conn, today=None):
     """Recurring charges and income: {'items': [...], 'ignored': [...]} ('Not recurring' ones, to undo)."""
     today = today or _today()
     said = marks(conn)
+    shares = {r["key"]: dict(r) for r in conn.execute("SELECT * FROM recurring_shares")}
     items, ignored = [], []
     for key, ts in _groups(conn, today).items():
-        s = said.get(key)
-        r = _series(key, ts, today, s)
-        if not r:
-            continue
-        if s and s["status"] == "not":
-            ignored.append({"key": key, "name": r["name"], "account": r["account"]})
-            continue
-        items.append(r)
+        found = []
+        lanes = _lanes(ts)
+        if lanes:  # each amount its own bill; their key is the payee's plus the amount
+            found = [r for r in (_series(f"{key}#{abs(a)}", lts, today, said.get(f"{key}#{abs(a)}") or said.get(key))
+                                 for a, lts in lanes) if r]
+            # an amount you used to pay and don't any more, even when you've said how often it repeats
+            found = [r for r in found if (today - dt.date.fromisoformat(r["last"])).days <= 365 / r["per_year"] * 1.5 + 5]
+            found = found if len(found) >= 2 else []
+        if not found:
+            r = _series(key, ts, today, said.get(key))
+            found = [r] if r else []
+        for r in found:
+            r["of"] = key  # the payee's key, which a transaction's key_of() matches
+            s = said.get(r["key"]) or said.get(key)
+            if s and s["status"] == "not":
+                ignored.append({"key": r["key"], "name": r["name"], "account": r["account"]})
+                continue
+            _apply_share(r, shares.get(r["key"]))
+            items.append(r)
     items.sort(key=lambda r: r["next"])
     return {"items": items, "ignored": sorted(ignored, key=lambda r: r["name"].lower())}
 
@@ -242,7 +303,7 @@ def forecast(conn, account_id=None, days=90, today=None):
     # A card's payment comes from its statement now, so the payments it used to be a recurring item for are left out.
     paid_keys = {k for c in mine for k in c["paid_keys"]}
     paid_ids = {i for c in mine for i in c["paid_ids"]}
-    rec = [r for r in every if r["account_id"] == account_id and r["key"] not in paid_keys]
+    rec = [r for r in every if r["account_id"] == account_id and r["of"] not in paid_keys]
     by_month = defaultdict(int)  # payee words and month -> total, for bills that vary with the season
     for t in conn.execute("SELECT payee, date, amount FROM transactions WHERE account_id=? AND date >= ?",
                           (account_id, (today - dt.timedelta(days=430)).isoformat())):
@@ -251,7 +312,7 @@ def forecast(conn, account_id=None, days=90, today=None):
     def amount_for(r, when):
         if not r["varies"]:
             return r["usual"], False
-        if r["group"] in ("bill", "yearly"):
+        if r["group"] in ("bill", "yearly") and r["key"] == r["of"]:  # a payee's month total is for its whole bill
             last_year = by_month.get((_norm(r["name"]), _add_months(when, -12).isoformat()[:7]))
             if last_year:
                 return last_year, True
@@ -270,7 +331,7 @@ def forecast(conn, account_id=None, days=90, today=None):
                                "key": r["key"], "guess": guess, "late": d.isoformat()})
             seen, d = d, _next(r["cadence"], d, r["days"])
     events.sort(key=lambda e: (e["date"], e["amount"]))
-    keys = {r["key"] for r in rec} | paid_keys
+    keys = {r["of"] for r in rec} | paid_keys
     other = conn.execute("SELECT id, payee, amount FROM transactions WHERE account_id=? AND date > ? AND date <= ?",
                          (account_id, (today - dt.timedelta(days=90)).isoformat(), today.isoformat())).fetchall()
     out["daily_other"] = round(sum(t["amount"] for t in other
@@ -422,7 +483,7 @@ def card_plans(conn, today, end, every):
         through = max((t["date"] for t in txns), default=since)
         through = dt.date.fromisoformat(min(through, today.isoformat()))
         rec = [r for r in every if r["account_id"] == cid and r["group"] in ("bill", "yearly") and r["usual"] < 0]
-        rec_keys = {r["key"] for r in rec}
+        rec_keys = {r["of"] for r in rec}
         window = (through - dt.timedelta(days=90)).isoformat()
         daily = -sum(t["amount"] for t in charges if window < t["date"] <= through.isoformat()
                      and key_of(cid, t["payee"], t["amount"]) not in rec_keys) / 90
@@ -495,7 +556,7 @@ def review(conn, today=None):
     times = int(s["review_times"]) if str(s.get("review_times") or "").isdigit() else TIMES_DEFAULT
     since = (today - dt.timedelta(days=REVIEW_DAYS)).isoformat()
     rec = find(conn, today)["items"]
-    members = {r["key"] for r in rec}
+    members = {r["of"] for r in rec}
     seen = {r["item"]: r["reviewed_at"] for r in conn.execute("SELECT * FROM review_seen")}
     sav = store.savings_ids(conn)
 

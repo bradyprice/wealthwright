@@ -290,6 +290,12 @@ def put_recurring(conn, q, body):
     return {"ok": True}
 
 
+@route("PUT", r"/api/recurring/share")
+def put_share(conn, q, body):
+    insights.save_share(conn, body.get("key"), body.get("pct"), body.get("cents"))
+    return {"ok": True}
+
+
 @route("POST", r"/api/transactions/(\d+)/recurring")
 def repeats(conn, q, body, tid):
     return {"key": insights.mark_transaction(conn, int(tid), body.get("cadence"))}

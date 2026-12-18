@@ -419,6 +419,71 @@ insights.forget_card_cycle(k, cc)
 g = insights.card_cycle(k, cc, today=dt.date(2026, 7, 8))
 check("card dates: guessed from payments when there's no statement", g["due_day"] in (1, 2, 3) and g["pay_from"] == chk and not g["saved"], g)
 
+# ---- one payee, two fixed amounts every month: two bills
+store.init(str(tmp / "split.db"))
+sp = store.connect(str(tmp / "split.db"))
+sa = store.save_account(sp, {"name": "Checking", "type": "checking"})
+store.set_balance(sp, sa, "2026-01-01", 900000)
+spc = {r["name"]: r["id"] for r in sp.execute("SELECT id, name FROM categories")}
+
+
+def st(d, payee, cents, category):
+    sp.execute("""INSERT INTO transactions(account_id, date, original_date, payee, original_description, amount, category_id)
+                  VALUES (?,?,?,?,?,?,?)""", (sa, d, d, payee, payee, cents, spc[category]))
+
+
+for m in range(1, 12):
+    if m in (3, 7):
+        st(f"2026-{m:02d}-16", "COLLEGE PLAN CONTRIB", -15500, "Education")   # both at once
+    else:
+        st(f"2026-{m:02d}-16", "COLLEGE PLAN CONTRIB", -7500, "Education")
+        st(f"2026-{m:02d}-18", "COLLEGE PLAN CONTRIB", -8000, "Education")
+    st(f"2026-{m:02d}-05", "STREAMING CO", -1000 if m <= 6 else -1200, "Subscriptions")  # a price change: one bill
+    st(f"2026-{m:02d}-02", "LESSONS", -1400, "Kids")
+    st(f"2026-{m:02d}-05", "LESSONS", -4500, "Kids")
+    if m <= 4:
+        st(f"2026-{m:02d}-09", "LESSONS", -1200, "Kids")   # stopped in April
+sp.commit()
+lessons_key = insights.key_of(sa, "LESSONS", -1)
+insights.mark(sp, lessons_key, "yes", "month")
+day = dt.date(2026, 12, 14)
+got = insights.find(sp, day)["items"]
+plan = sorted((r for r in got if r["name"] == "COLLEGE PLAN CONTRIB"), key=lambda r: r["usual"])
+check("split: two amounts a month are two bills", [(r["usual"], r["next"]) for r in plan] == [(-8000, "2026-12-18"), (-7500, "2026-12-16")],
+      [(r["usual"], r["next"]) for r in plan])
+check("split: both still match the payee's transactions", len({r["of"] for r in plan}) == 1 and all(r["key"] != r["of"] for r in plan))
+check("split: a paid-together month counts for both", all(r["count"] == 11 and not r["varies"] for r in plan), [r["count"] for r in plan])
+stream = [r for r in got if r["name"] == "STREAMING CO"]
+check("split: a price change stays one bill", len(stream) == 1 and stream[0]["key"] == stream[0]["of"], stream)
+les = sorted(r["usual"] for r in got if r["name"] == "LESSONS")
+check("split: an amount that stopped is left out, even when you said it repeats", les == [-4500, -1400], les)
+f = insights.forecast(sp, sa, 30, today=day)
+check("split: both come up in the forecast", {e["amount"] for e in f["events"] if e["name"] == "COLLEGE PLAN CONTRIB"} == {-7500, -8000}
+      and f["daily_other"] == 0, f["daily_other"])
+k80 = plan[0]["key"]
+insights.mark(sp, k80, "not")
+r2 = insights.find(sp, day)
+check("split: Not recurring on one leaves the other", [r["usual"] for r in r2["items"] if r["name"] == "COLLEGE PLAN CONTRIB"] == [-7500]
+      and any(x["key"] == k80 for x in r2["ignored"]))
+insights.mark(sp, k80, None)
+
+# ---- your share of a shared bill
+k75 = plan[1]["key"]
+mine = lambda: next(r for r in insights.find(sp, day)["items"] if r["key"] == k75)
+check("share: all of it by default", mine()["mine"] == -7500 and mine()["share"] is None)
+insights.save_share(sp, k75, pct=50)
+check("share: a percentage", mine()["mine"] == -3750 and mine()["share"] == {"pct": 50} and mine()["usual"] == -7500, mine()["mine"])
+insights.save_share(sp, k75, cents=2000)
+check("share: a fixed amount", mine()["mine"] == -2000 and mine()["share"] == {"cents": 2000})
+insights.save_share(sp, k75, cents=99999)
+check("share: never more than the bill", mine()["mine"] == -7500)
+expect_error("share: 1% to 99%", lambda: insights.save_share(sp, k75, pct=100))
+expect_error("share: a positive amount", lambda: insights.save_share(sp, k75, cents=0))
+expect_error("share: needs a bill", lambda: insights.save_share(sp, "", pct=50))
+insights.save_share(sp, k75)
+check("share: back to all of it", mine()["share"] is None and mine()["mine"] == -7500)
+check("share: the forecast still has the whole charge", any(e["amount"] == -7500 for e in insights.forecast(sp, sa, 30, today=day)["events"]))
+
 # ---- an older database gets rules.tag
 old_db = tmp / "old.db"
 store.init(str(old_db))

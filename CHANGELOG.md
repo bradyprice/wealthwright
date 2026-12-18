@@ -1,5 +1,10 @@
 # What's new
 
+## 0.10.3
+
+- **Your share of a bill.** Split a bill with someone, like a membership? On **Recurring → Bills & subscriptions**, click **Your share…** and enter your part as a percentage or a fixed amount. The totals then count only what's yours. Cash flow still shows the whole charge, since that's what leaves your account.
+- **Two payments to the same place each month** (say, two contributions to one savings plan) now show as two bills, each with its own amount and date, instead of one bill at their average.
+
 ## 0.10.2
 
 - **Credit cards in Cash flow.** Each card's payment now shows on its due date, for what was charged during that statement period, so you can see when your checking account pays each card and how much. A statement that has closed is an exact amount; the one that's still open is an estimate from what's been charged so far plus what usually comes before it closes. A new **Credit cards** panel shows each card's last statement (paid or still to pay) and the one that's open now.
