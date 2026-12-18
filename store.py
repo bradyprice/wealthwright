@@ -234,8 +234,17 @@ CREATE TABLE IF NOT EXISTS statements (
   opening INTEGER NOT NULL,
   closing INTEGER NOT NULL,
   source TEXT NOT NULL DEFAULT 'typed',  -- typed, or the import format it came from
+  due_date TEXT,                         -- the payment due date printed on it, when known
   created_at TEXT DEFAULT (datetime('now','localtime')),
   UNIQUE(account_id, end_date)
+);
+-- A credit card's statement cycle, as the user set it: the day of the month its statement closes, the day its
+-- payment is due, and the account that pays it. Without a row, insights.card_cycle() guesses.
+CREATE TABLE IF NOT EXISTS card_cycles (
+  account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  close_day INTEGER NOT NULL,
+  due_day INTEGER NOT NULL,
+  pay_from INTEGER REFERENCES accounts(id) ON DELETE SET NULL
 );
 -- One row per categorised piece of money that counts in reports: a split line, or the whole
 -- transaction when it isn't split. Hidden transactions are left out.
@@ -315,7 +324,7 @@ MIGRATIONS = [("accounts", "download_url", "TEXT"), ("rules", "amount_min", "INT
               ("categories", "fund_balance", "INTEGER"), ("categories", "fund_as_of", "TEXT"),
               ("categories", "fund_drained", "TEXT"), ("checklist_items", "parent_id", "INTEGER"),
               ("splits", "hidden", "INTEGER NOT NULL DEFAULT 0"), ("returns_dismissed", "reviewed_at", "TEXT"),
-              ("rules", "tag", "TEXT"),
+              ("rules", "tag", "TEXT"), ("statements", "due_date", "TEXT"),
               ("categories", "savings", "INTEGER NOT NULL DEFAULT 0")]
 
 
@@ -1914,10 +1923,12 @@ def import_commit(conn, payload):
     statement = None
     if sec.get("statement") and sec["account_id"]:  # a statement PDF: keep its balances to check the account against
         st = sec["statement"]
-        conn.execute("""INSERT INTO statements(account_id, start_date, end_date, opening, closing, source) VALUES (?,?,?,?,?,?)
+        conn.execute("""INSERT INTO statements(account_id, start_date, end_date, opening, closing, source, due_date)
+                        VALUES (?,?,?,?,?,?,?)
                         ON CONFLICT(account_id, end_date) DO UPDATE SET start_date=excluded.start_date,
-                        opening=excluded.opening, closing=excluded.closing, source=excluded.source""",
-                     (sec["account_id"], st["start"], st["end"], st["opening"], st["closing"], preview["format"]))
+                        opening=excluded.opening, closing=excluded.closing, source=excluded.source,
+                        due_date=COALESCE(excluded.due_date, statements.due_date)""",
+                     (sec["account_id"], st["start"], st["end"], st["opening"], st["closing"], preview["format"], st.get("due")))
         statement = st
 
     balance_recorded = None

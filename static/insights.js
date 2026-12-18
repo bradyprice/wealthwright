@@ -197,10 +197,74 @@ function cashFlowTab(d) {
     return h('div', { class: 'card empty' }, h('h2', {}, 'No checking account yet'), h('p', {}, 'Add a checking account on ', h('a', { href: '#/accounts' }, 'Accounts'), ' to see where its balance is heading.'));
   }
   const byKey = new Map(d.items.map((r) => [r.key, r]));
+  const fc = forecastCard(F, byKey);
   return [
     h('p', { class: 'muted', style: 'margin-top:0' }, 'What comes in and goes out of one account, so it never runs low. Card charges come out of checking as the card payment, so each card’s bills are in its payment.'),
-    forecastCard(F, byKey),
+    Array.isArray(fc) ? [fc[0], cardsCard(F), fc[1]] : [fc, cardsCard(F)],
   ];
+}
+
+/** Each credit card's statement: the last one (paid or not) and the one still open, with what will be due. */
+function cardsCard(F) {
+  if (!F.cards || !F.cards.length) return null;
+  const rows = F.cards.map((c) => {
+    const dates = btn(c.close_day ? 'Dates…' : 'Set dates…', () => cardDatesModal(c.account_id), 'link');
+    if (!c.close_day) {
+      return h('div', { class: 'cardrow' }, h('div', {}, h('b', {}, c.name),
+        h('div', { class: 'muted small' }, 'When its statement closes and its payment is due aren’t known yet. Set them to see its payments here.')),
+      h('div'), h('div'), dates);
+    }
+    const where = c.pay_from === F.account_id ? null : c.pay_from_name ? `Paid from ${c.pay_from_name}, so it isn’t in this forecast.` : 'Choose the account that pays it to see it here.';
+    const last = c.last, cur = c.current;
+    return h('div', { class: 'cardrow' },
+      h('div', {}, h('b', {}, c.name), c.saved ? null : h('span', { class: 'badge warn', style: 'margin-left:6px',
+        title: c.source === 'statement' ? 'Guessed from its last statement' : 'Guessed from when you’ve paid it' }, 'Guessed'),
+        h('div', { class: 'muted small' }, `Statement closes the ${ordinal(c.close_day)}, due the ${ordinal(c.due_day)}`),
+        where ? h('div', { class: 'muted small' }, where) : null),
+      last ? h('div', {}, h('div', { class: 'muted small' }, `Last statement, closed ${dayLabel(last.close)}`),
+        h('div', { class: 'num-l' }, money(last.amount)),
+        h('div', { class: 'small ' + (last.settled ? 'pos' : last.due < state.today ? 'neg' : '') }, last.settled ? '✓ Paid' : `${money(last.left)} still to pay, due ${dayLabel(last.due)}`)) : h('div'),
+      cur ? h('div', {}, h('div', { class: 'muted small' }, `Open now, ${dayLabel(cur.start)} to ${dayLabel(cur.close)}`),
+        h('div', { class: 'num-l' }, money(cur.so_far), h('span', { class: 'muted small' }, ' so far')),
+        h('div', { class: 'small' }, `${cur.exact ? '' : 'About '}${money(cur.amount)} due ${dayLabel(cur.due)}`,
+          cur.expected ? h('span', { class: 'muted' }, `, with about ${money(cur.expected)} more to come`) : null)) : h('div'),
+      dates);
+  });
+  return h('div', { class: 'card', style: 'margin-bottom:14px' }, h('h2', {}, 'Credit cards'),
+    h('p', { class: 'muted small', style: 'margin-top:-4px' }, 'Paid in full each month: a payment is what was charged while its statement was open, due on its due date. Until the statement closes, it’s an estimate from what’s been charged so far, the card’s bills and its usual spending.'),
+    rows);
+}
+
+/** When a card's statement closes, when it's due, and which account pays it. */
+async function cardDatesModal(cardId) {
+  let info;
+  try { info = await api('GET', `/api/cards/${cardId}/cycle`); } catch (e) { return fail(e); }
+  const daySel = (v) => {
+    const s = h('select', {}, Array.from({ length: 31 }, (_, i) => h('option', { value: String(i + 1) }, i === 30 ? '31st (or the month’s last day)' : ordinal(i + 1))));
+    s.value = String(v || 1);
+    return s;
+  };
+  const closeSel = daySel(info.close_day), dueSel = daySel(info.due_day);
+  const from = h('select', {}, info.pay_accounts.map((a) => h('option', { value: String(a.id) }, a.name)), h('option', { value: '' }, 'None of these'));
+  from.value = info.pay_from ? String(info.pay_from) : (info.pay_accounts[0] ? String(info.pay_accounts[0].id) : '');
+  const how = info.saved ? 'You set these.'
+    : info.source === 'statement' ? 'Wealthwright guessed these from the last statement you imported. Check them against a statement.'
+      : info.source === 'payments' ? 'Wealthwright guessed these from when you’ve paid it. Check them against a statement: it prints both dates.'
+        : 'Your statement prints both dates.';
+  const close = modal(`${info.name}: statement dates`, h('div', { class: 'form' },
+    h('p', { class: 'muted small full', style: 'margin-top:0' }, how),
+    field('Statement closes on the', closeSel), field('Payment is due on the', dueSel),
+    field('Paid from', from, 'full')), [
+    info.saved && info.guess && info.guess.close_day ? h('button', { class: 'left', onclick: async () => {
+      try { await api('DELETE', `/api/cards/${cardId}/cycle`); close(); toast('Back to Wealthwright’s guess.'); render(); } catch (e) { fail(e); }
+    } }, 'Use the guess') : null,
+    btn('Cancel', () => close()),
+    btn('Save', async () => {
+      try {
+        await api('PUT', `/api/cards/${cardId}/cycle`, { close_day: Number(closeSel.value), due_day: Number(dueSel.value), pay_from: from.value ? Number(from.value) : null });
+        close(); toast('Saved.'); render();
+      } catch (e) { fail(e); }
+    }, 'primary')]);
 }
 
 function recurringHistory(r) {
@@ -290,11 +354,15 @@ function forecastCard(F, byKey = new Map()) {
           h('div', { class: 'datechip' }, MONTHS[dayOf(p.date).getMonth()], h('b', {}, String(dayOf(p.date).getDate()))),
           h('div', {}, h('b', {}, e.name),
             r && r.group === 'yearly' ? h('span', { class: 'badge warn', style: 'margin-left:6px' }, 'Yearly') : null,
-            h('div', { class: 'muted small' }, [r && r.how, e.late ? `was due ${dayLabel(e.late)}, not in yet` : null].filter(Boolean).join(' · '))),
+            h('div', { class: 'muted small' }, [r && r.how,
+              e.card_id ? `statement ${dayLabel(e.period[0])} to ${dayLabel(e.period[1])}` : null,
+              e.card_id && e.open ? (!e.so_far ? 'an estimate' : e.expected ? `${money(e.so_far)} so far, about ${money(e.expected)} more` : 'still open') : null,
+              e.late ? `was due ${dayLabel(e.late)}, not in yet` : null].filter(Boolean).join(' · '))),
           h('div', { class: 'num' }, e.guess ? h('span', { class: 'muted small' }, 'about ') : null,
             h('span', { class: e.amount > 0 ? 'pos' : '' }, (e.amount > 0 ? '+' : '') + money(e.amount))),
           h('div', { class: 'num small' + (bal < floor ? ' neg' : ' muted'), title: 'Balance after' }, money(bal, true)),
-          h('div', { class: 'num' }, btn('Not recurring', () => setRecurring(e.key, 'not', e.name), 'link'))));
+          h('div', { class: 'num' }, e.card_id ? btn('Dates…', () => cardDatesModal(e.card_id), 'link')
+            : btn('Not recurring', () => setRecurring(e.key, 'not', e.name), 'link'))));
       }
     }
     listHead.textContent = `Coming in and going out, next ${state.forecastDays} days`;
@@ -308,7 +376,7 @@ function forecastCard(F, byKey = new Map()) {
       h('label', { class: 'check small muted' }, 'Warn me below', floorIn)),
     tileBox, wrap,
     h('p', { class: 'small muted', style: 'margin:6px 0 0' }, `Starts from ${name}’s balance on ${dayLabel(F.as_of)} and adds what’s listed below. `
-      + 'Bills that vary, like power and water, use the same month last year; card payments use their recent average. '
+      + 'Bills that vary, like power and water, use the same month last year; a card payment is its statement (below). '
       + (F.daily_other ? `Everything else comes to about ${money(F.daily_other)} a day, also included.` : '')));
   onResize(wrap, paintAll);
   return [card, listCard];

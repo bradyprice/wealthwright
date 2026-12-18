@@ -78,7 +78,12 @@ Open **Wealthwright demo** from the Start menu (or **Start demo.cmd**, or `pytho
 **Cash flow** is for keeping your checking account from running low. It shows one account (pick which, if you have more than one) over the next 30, 60 or 90 days: a chart of where its balance is heading, and each paycheck, bill, transfer and card payment coming in or going out, with the balance after each.
 
 - It starts from the account's latest balance. Bills that vary, like power and water, use the same month last year.
-- Card charges don't come out of checking one at a time: they arrive as the card payment, which uses your recent payments' average. So a subscription on a card is in its card's payment.
+- Card charges don't come out of checking one at a time: they arrive as the card payment. So a subscription on a card is in its card's payment.
+
+**Credit cards** on the Cash flow tab assumes you pay each card in full. Each statement is what was charged while it was open, due on its due date, less anything you've already paid since it closed. For each card it shows the last statement (paid, or what's still to pay) and the one that's open now: what's been charged so far and about what it will come to, counting the card's bills and its usual spending until it closes.
+
+- Each card needs the day its statement closes, the day its payment is due, and the account that pays it. Wealthwright guesses them from Chase and Discover statement PDFs (they print both) or from when you've paid the card; a guess is marked **Guessed**. Check or set them with **Dates…**, or from the card's **Edit** window on Accounts.
+- A payment that's due but not in yet is expected the next day, for up to 10 days, in case the file just hasn't come in.
 - Set **Warn me below** to the least you like to keep there; the lowest point and any balance under it turn red.
 
 ## Review

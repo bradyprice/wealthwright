@@ -329,6 +329,23 @@ def report_csv(conn, q, body):
                f"wealthwright-report-{r['start']}-to-{r['end']}.csv")
 
 
+@route("GET", r"/api/cards/(\d+)/cycle")
+def get_card_cycle(conn, q, body, aid):
+    return insights.card_cycle_info(conn, int(aid))
+
+
+@route("PUT", r"/api/cards/(\d+)/cycle")
+def put_card_cycle(conn, q, body, aid):
+    insights.save_card_cycle(conn, int(aid), body)
+    return {"ok": True}
+
+
+@route("DELETE", r"/api/cards/(\d+)/cycle")
+def del_card_cycle(conn, q, body, aid):
+    insights.forget_card_cycle(conn, int(aid))
+    return {"ok": True}
+
+
 @route("GET", r"/api/statements")
 def get_statements(conn, q, body):
     if q.get("account_id"):

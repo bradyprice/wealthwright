@@ -188,6 +188,17 @@ def build(path):
     tag("payee = 'Everything Depot' AND notes LIKE '%birthday%'", "Birthday")
     tag("payee = 'Rosewood Nursery' OR (payee = 'Hammer & Hue Hardware' AND amount = -118450)", "Deck project")
 
+    # The Visa is paid in full: on the 24th, what its statement (closing on the 17th) came to.
+    def owed(close):
+        opened = (close.replace(day=1) - dt.timedelta(days=1)).replace(day=17) + dt.timedelta(days=1)
+        return -c.execute("""SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE account_id=? AND date BETWEEN ? AND ?
+                              AND payee != 'Payment Thank You'""", (acct["visa"], opened.isoformat(), close.isoformat())).fetchone()[0]
+    for m in months:
+        amount = owed(dt.date.fromisoformat(_day(m, 17)))
+        c.execute("UPDATE transactions SET amount=? WHERE account_id=? AND payee='Payment Thank You' AND date=?", (amount, acct["visa"], _day(m, 24)))
+        c.execute("UPDATE transactions SET amount=? WHERE account_id=? AND payee='Rewards Visa Payment' AND date=?",
+                  (-amount, acct["checking"], _day(m, 24)))
+
     # For statement checks: checking's and savings' last statements agree; the Visa's doesn't, because a week of
     # it never got imported.
     def statement(key, start, end, opening, leave_out=None):
@@ -200,7 +211,7 @@ def build(path):
                   (acct[key], start, end, opening, opening - flow if liability else opening + flow, "typed"))
     close = dt.date.fromisoformat(_day(months[-2], 17))
     opened = (dt.date.fromisoformat(_day(months[-3], 17)) + dt.timedelta(days=1))
-    statement("visa", opened.isoformat(), close.isoformat(), 241873,
+    statement("visa", opened.isoformat(), close.isoformat(), owed(opened - dt.timedelta(days=1)),
               ((opened + dt.timedelta(days=12)).isoformat(), (opened + dt.timedelta(days=18)).isoformat()))
     statement("checking", months[-2] + "-01", store._month_end(months[-2]), 734512)
     statement("savings", months[-2] + "-01", store._month_end(months[-2]), 2961077)

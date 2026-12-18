@@ -1,5 +1,10 @@
 # What's new
 
+## 0.10.2
+
+- **Credit cards in Cash flow.** Each card's payment now shows on its due date, for what was charged during that statement period, so you can see when your checking account pays each card and how much. A statement that has closed is an exact amount; the one that's still open is an estimate from what's been charged so far plus what usually comes before it closes. A new **Credit cards** panel shows each card's last statement (paid or still to pay) and the one that's open now.
+- Wealthwright works out each card's closing and due dates from its statement PDFs or from when you've paid it. To check or change them, click **Dates…** on Cash flow, or **Statement and due dates…** in the card's Edit window on Accounts.
+
 ## 0.10.1
 
 - **Recurring** now has two tabs. **Bills & subscriptions** lists everything you pay for regularly, on any account or card, most expensive first, with what it all costs a month and a year. **Cash flow** is your checking account on its own: where its balance is heading, and each paycheck, bill, transfer and card payment coming in or going out, with the balance after each.

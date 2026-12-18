@@ -8,7 +8,7 @@ and statements (balances to check against). All amounts are integer cents.
 import datetime as dt
 import re
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import store
 from store import UserError
@@ -235,7 +235,14 @@ def forecast(conn, account_id=None, days=90, today=None):
     out["start"] = bal["balance"] + after[0]
     out["as_of"] = max(bal["date"], after[1] or bal["date"])
 
-    rec = [r for r in find(conn, today)["items"] if r["account_id"] == account_id]
+    every = find(conn, today)["items"]
+    end = today + dt.timedelta(days=days)
+    cards = card_plans(conn, today, end, every)
+    mine = [c for c in cards if c["pay_from"] == account_id and c["close_day"]]
+    # A card's payment comes from its statement now, so the payments it used to be a recurring item for are left out.
+    paid_keys = {k for c in mine for k in c["paid_keys"]}
+    paid_ids = {i for c in mine for i in c["paid_ids"]}
+    rec = [r for r in every if r["account_id"] == account_id and r["key"] not in paid_keys]
     by_month = defaultdict(int)  # payee words and month -> total, for bills that vary with the season
     for t in conn.execute("SELECT payee, date, amount FROM transactions WHERE account_id=? AND date >= ?",
                           (account_id, (today - dt.timedelta(days=430)).isoformat())):
@@ -250,8 +257,7 @@ def forecast(conn, account_id=None, days=90, today=None):
                 return last_year, True
         return round(statistics.mean(h["amount"] for h in r["history"][-3:])), True
 
-    end = today + dt.timedelta(days=days)
-    events = []
+    events = [e for c in mine for e in c["events"]]
     for r in rec:
         d, seen = dt.date.fromisoformat(r["next"]), dt.date.fromisoformat(r["last"])
         per = 365 / r["per_year"]
@@ -264,12 +270,219 @@ def forecast(conn, account_id=None, days=90, today=None):
                                "key": r["key"], "guess": guess, "late": d.isoformat()})
             seen, d = d, _next(r["cadence"], d, r["days"])
     events.sort(key=lambda e: (e["date"], e["amount"]))
-    keys = {r["key"] for r in rec}
-    other = conn.execute("SELECT payee, amount FROM transactions WHERE account_id=? AND date > ? AND date <= ?",
+    keys = {r["key"] for r in rec} | paid_keys
+    other = conn.execute("SELECT id, payee, amount FROM transactions WHERE account_id=? AND date > ? AND date <= ?",
                          (account_id, (today - dt.timedelta(days=90)).isoformat(), today.isoformat())).fetchall()
-    out["daily_other"] = round(sum(t["amount"] for t in other if key_of(account_id, t["payee"], t["amount"]) not in keys) / 90)
+    out["daily_other"] = round(sum(t["amount"] for t in other
+                                   if t["id"] not in paid_ids and key_of(account_id, t["payee"], t["amount"]) not in keys) / 90)
     out["events"] = events
+    names = {a["id"]: a["name"] for a in conn.execute("SELECT id, name FROM accounts")}
+    out["cards"] = [{k: v for k, v in c.items() if k not in ("events", "paid_keys", "paid_ids")}
+                    | {"pay_from_name": names.get(c["pay_from"])} for c in cards]
     return out
+
+
+# ---------------------------------------------------------------- card statements and their payments
+
+def _on(y, m, day):
+    """Day `day` of a month, or its last day when the month is shorter."""
+    return dt.date(y, m, min(day, int(store._month_end(f"{y:04d}-{m:02d}")[8:])))
+
+
+def _month(d, k):
+    m = d.month - 1 + k
+    return d.year + m // 12, m % 12 + 1
+
+
+def _close_on_or_before(d, close_day):
+    c = _on(d.year, d.month, close_day)
+    return c if c <= d else _on(*_month(d, -1), close_day)
+
+
+def _next_close(c, close_day):
+    return _on(*_month(c, 1), close_day)
+
+
+def _due_after(close, due_day):
+    d = _on(close.year, close.month, due_day)
+    return d if d > close else _on(*_month(close, 1), due_day)
+
+
+def _day(v):
+    try:
+        v = int(v)
+    except (TypeError, ValueError):
+        return None
+    return v if 1 <= v <= 31 else None
+
+
+def _card_payments(conn, card_id, since):
+    """Payments into a card (transfers in), each with the transaction that paid it from another account, if found:
+    the same amount going out of a checking or savings account within 5 days."""
+    pays = [dict(p) for p in conn.execute("""SELECT t.id, t.date, t.amount FROM transactions t JOIN categories c ON c.id = t.category_id
+                                              WHERE t.account_id=? AND t.amount > 0 AND c.kind = 'transfer' AND t.date >= ?
+                                              ORDER BY t.date""", (card_id, since))]
+    for p in pays:
+        m = conn.execute("""SELECT t.id, t.account_id, t.payee, t.amount FROM transactions t JOIN accounts a ON a.id = t.account_id
+                             WHERE a.is_liability = 0 AND t.account_id != ? AND t.amount = ?
+                               AND t.date BETWEEN date(?, '-5 days') AND date(?, '+5 days')
+                             ORDER BY abs(julianday(t.date) - julianday(?)) LIMIT 1""",
+                          (card_id, -p["amount"], p["date"], p["date"], p["date"])).fetchone()
+        p["from"] = dict(m) if m else None
+    return pays
+
+
+def card_cycle(conn, card_id, pays=None, today=None):
+    """When a card's statement closes, when it's due and what pays it: as the user set it, or guessed from its
+    statements (closing day, and the due date Chase and Discover print) and its payments (the usual day, and the
+    account the money came from)."""
+    today = today or _today()
+    if pays is None:
+        pays = _card_payments(conn, card_id, (today - dt.timedelta(days=400)).isoformat())
+    st = conn.execute("SELECT end_date, due_date FROM statements WHERE account_id=? ORDER BY end_date DESC LIMIT 1",
+                      (card_id,)).fetchone()
+    close_day = due_day = None
+    source = None
+    if st:
+        close_day, source = int(st["end_date"][8:]), "statement"
+        if st["due_date"]:
+            due_day = int(st["due_date"][8:])
+    if due_day is None and pays:
+        due_day = round(statistics.median(int(p["date"][8:]) for p in pays[-6:]))
+        source = source or "payments"
+    if close_day is None and due_day:
+        close_day = (due_day - 26) % 30 + 1  # statements usually close about 25 days before they're due
+    froms = Counter(p["from"]["account_id"] for p in pays if p["from"])
+    guess = {"close_day": close_day, "due_day": due_day, "pay_from": froms.most_common(1)[0][0] if froms else None}
+    saved = conn.execute("SELECT * FROM card_cycles WHERE account_id=?", (card_id,)).fetchone()
+    if saved:
+        return {"close_day": saved["close_day"], "due_day": saved["due_day"],
+                "pay_from": saved["pay_from"] if saved["pay_from"] is not None else guess["pay_from"],
+                "saved": True, "source": "you", "guess": guess}
+    return guess | {"saved": False, "source": source if close_day else None, "guess": guess}
+
+
+def save_card_cycle(conn, card_id, data):
+    card = conn.execute("SELECT type FROM accounts WHERE id=?", (card_id,)).fetchone()
+    if not card or card["type"] != "credit_card":
+        raise UserError("That isn't a credit card.")
+    close_day, due_day = _day(data.get("close_day")), _day(data.get("due_day"))
+    if not close_day or not due_day:
+        raise UserError("Choose the day the statement closes and the day the payment is due.")
+    pay_from = data.get("pay_from")
+    if pay_from not in (None, ""):
+        pay_from = int(pay_from)
+        if pay_from not in {a["id"] for a in forecast_accounts(conn)}:
+            raise UserError("Choose the checking or savings account that pays it.")
+    else:
+        pay_from = None
+    conn.execute("""INSERT INTO card_cycles(account_id, close_day, due_day, pay_from) VALUES (?,?,?,?)
+                    ON CONFLICT(account_id) DO UPDATE SET close_day=excluded.close_day, due_day=excluded.due_day,
+                    pay_from=excluded.pay_from""", (card_id, close_day, due_day, pay_from))
+    conn.commit()
+
+
+def forget_card_cycle(conn, card_id):
+    conn.execute("DELETE FROM card_cycles WHERE account_id=?", (card_id,))
+    conn.commit()
+
+
+def card_cycle_info(conn, card_id):
+    a = conn.execute("SELECT id, name, type FROM accounts WHERE id=?", (card_id,)).fetchone()
+    if not a or a["type"] != "credit_card":
+        raise UserError("That isn't a credit card.")
+    return card_cycle(conn, card_id) | {"account_id": a["id"], "name": a["name"],
+                                         "pay_accounts": [{"id": x["id"], "name": x["name"]} for x in forecast_accounts(conn)]}
+
+
+def card_plans(conn, today, end, every):
+    """Every open credit card: its statement cycle, its last statement (and whether it's paid), the one still open,
+    and the payments due by `end`. Paying in full is assumed: a statement is what was charged in its period (or
+    its balance, when the statement itself was imported or typed in), less anything already paid after it closed."""
+    out = []
+    for card in conn.execute("SELECT id, name FROM accounts WHERE type='credit_card' AND closed=0 ORDER BY sort_order, name"):
+        cid = card["id"]
+        pays = _card_payments(conn, cid, (today - dt.timedelta(days=400)).isoformat())
+        cyc = card_cycle(conn, cid, pays, today)
+        plan = {"account_id": cid, "name": card["name"], **{k: cyc[k] for k in ("close_day", "due_day", "pay_from", "saved", "source")},
+                "events": [], "paid_keys": set(), "paid_ids": set(), "last": None, "current": None}
+        out.append(plan)
+        for p in pays:
+            if p["from"] and p["from"]["account_id"] == cyc["pay_from"]:
+                plan["paid_ids"].add(p["from"]["id"])
+                plan["paid_keys"].add(key_of(p["from"]["account_id"], p["from"]["payee"], p["from"]["amount"]))
+        if not cyc["close_day"] or not cyc["due_day"]:
+            continue
+        C, D = cyc["close_day"], cyc["due_day"]
+        since = (today - dt.timedelta(days=200)).isoformat()
+        txns = conn.execute("""SELECT t.payee, t.date, t.amount, COALESCE(c.kind, '') AS kind FROM transactions t
+                                 LEFT JOIN categories c ON c.id = t.category_id WHERE t.account_id=? AND t.date >= ?""",
+                            (cid, since)).fetchall()
+        charges = [t for t in txns if not (t["amount"] > 0 and t["kind"] == "transfer")]
+        through = max((t["date"] for t in txns), default=since)
+        through = dt.date.fromisoformat(min(through, today.isoformat()))
+        rec = [r for r in every if r["account_id"] == cid and r["group"] in ("bill", "yearly") and r["usual"] < 0]
+        rec_keys = {r["key"] for r in rec}
+        window = (through - dt.timedelta(days=90)).isoformat()
+        daily = -sum(t["amount"] for t in charges if window < t["date"] <= through.isoformat()
+                     and key_of(cid, t["payee"], t["amount"]) not in rec_keys) / 90
+        stmts = {s["end_date"]: s["closing"] for s in conn.execute("SELECT end_date, closing FROM statements WHERE account_id=?", (cid,))}
+
+        def expected(a, b):
+            """About how much more is charged after day a, through day b."""
+            if b <= a:
+                return 0
+            more = daily * (b - a).days
+            for r in rec:
+                d = dt.date.fromisoformat(r["last"])
+                while d <= b:
+                    d = _next(r["cadence"], d, r["days"])
+                    if a < d <= b:
+                        more += -r["usual"]
+            return round(more)
+
+        c = _close_on_or_before(today - dt.timedelta(days=45), C)
+        while True:
+            start = _on(*_month(c, -1), C) + dt.timedelta(days=1)
+            due = _due_after(c, D)
+            nxt = _next_close(c, C)
+            charged = -sum(t["amount"] for t in charges if start.isoformat() <= t["date"] <= min(c, through).isoformat())
+            if c.isoformat() in stmts:
+                amount, more, exact = stmts[c.isoformat()], 0, True
+            else:
+                more = expected(max(start - dt.timedelta(days=1), through), c)
+                amount, exact = charged + more, more == 0
+            paid = sum(p["amount"] for p in pays if c.isoformat() < p["date"] <= nxt.isoformat())
+            left = amount - paid
+            is_open = c >= today
+            exact = exact and not is_open
+            settled = not is_open and left <= max(100, amount // 100)
+            info = {"start": start.isoformat(), "close": c.isoformat(), "due": due.isoformat(), "amount": amount,
+                    "so_far": amount if c.isoformat() in stmts else charged, "expected": more, "paid": paid,
+                    "left": max(0, left), "exact": exact, "from_statement": c.isoformat() in stmts, "open": is_open,
+                    "settled": settled}
+            if is_open and plan["current"] is None:
+                plan["current"] = info
+            elif not is_open:
+                plan["last"] = info
+            if left > max(100, amount // 100) and due <= end:
+                if due > today:
+                    plan["events"].append(_card_event(card, info, due, left))
+                elif (today - due).days <= 10:  # due already, payment not in yet (files come in later): expect it now
+                    plan["events"].append(_card_event(card, info, today + dt.timedelta(days=1), left, late=due))
+            if is_open and due > end:
+                break
+            c = nxt
+    return out
+
+
+def _card_event(card, info, when, left, late=None):
+    e = {"date": when.isoformat(), "name": f"{card['name']} payment", "amount": -left, "key": f"card:{card['id']}",
+         "guess": not info["exact"], "card_id": card["id"], "period": [info["start"], info["close"]],
+         "so_far": info["so_far"], "expected": info["expected"], "open": info["open"]}
+    if late:
+        e["late"] = late.isoformat()
+    return e
 
 
 # ---------------------------------------------------------------- review

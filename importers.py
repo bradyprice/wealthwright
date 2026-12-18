@@ -303,7 +303,7 @@ def _parse_chase_card_statement(lines, filename):
     prev = re.search(r"Previous Balance:?\s+(-?\$?-?[\d,]+\.\d{2})", text)
     if balance and opened and prev and parse_date(opened.group(1)):
         sec["statement"] = {"start": parse_date(opened.group(1)), "end": closing.isoformat(),
-                            "opening": parse_amount(prev.group(1)), "closing": balance["amount"]}
+                            "opening": parse_amount(prev.group(1)), "closing": balance["amount"], "due": _due_date(text)}
     return {"format": "chase_statement", "format_label": "Chase credit card statement (PDF)",
             "needs_mapping": False, "warnings": warnings, "sections": [sec]}
 
@@ -366,9 +366,15 @@ def _parse_discover_statement(lines, filename):
     period = re.search(r"(\d{2}/\d{2}/\d{4})\s*-\s*\d{2}/\d{2}/\d{4}", text)
     if balance and prev and period:
         sec["statement"] = {"start": parse_date(period.group(1)), "end": closing.isoformat(),
-                            "opening": parse_amount(prev.group(1)), "closing": balance["amount"]}
+                            "opening": parse_amount(prev.group(1)), "closing": balance["amount"], "due": _due_date(text)}
     return {"format": "discover_statement", "format_label": "Discover card statement (PDF)",
             "needs_mapping": False, "warnings": warnings, "sections": [sec]}
+def _due_date(text):
+    """A card statement's 'Payment Due Date', when it prints one (the date may be on the next line)."""
+    m = re.search(r"Payment Due Date:?\s+(\d{1,2}/\d{1,2}/\d{2,4})", text)
+    return parse_date(m.group(1)) if m else None
+
+
 _ALLY_TXN = re.compile(rf"^(\s*)(\d{{2}}/\d{{2}}/\d{{4}})\s*(\S.*?)\s+({_MONEY})\s+({_MONEY})\s+({_MONEY})\s*$")
 _ALLY_BAL_ROW = re.compile(rf"^\s*\d{{2}}/\d{{2}}/\d{{4}}\s+(Beginning|Ending) Balance\s+{_MONEY}\s*$", re.I)
 

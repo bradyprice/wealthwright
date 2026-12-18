@@ -2275,6 +2275,7 @@ function accountModal(a, onSaved, preset = {}) {
     field('Download page link (for the monthly checklist)', link, 'full'),
     h('label', { class: 'check full' }, track, 'Count this account’s transactions in spending and budgets'),
     !isNew && h('label', { class: 'check full' }, closed, 'Account is closed (keeps its history, stops counting toward net worth)'),
+    !isNew && a.type === 'credit_card' && h('div', { class: 'full' }, btn('Statement and due dates…', () => { close(); cardDatesModal(a.id); }, 'link')),
     h('datalist', { id: 'institutions' }, ['Ally Bank', 'American Express', 'Bank of America', 'Capital One', 'Chase', 'Citi', 'Discover', 'Empower', 'Fidelity', 'Schwab', 'U.S. Bank', 'Vanguard', 'Venmo', 'Wells Fargo'].map((n) => h('option', { value: n }))));
   async function save() {
     const data = { name: name.value, institution: inst.value, type: type.value, track_spending: track.checked, external_id: ext.value, closed: closed.checked, download_url: link.value };

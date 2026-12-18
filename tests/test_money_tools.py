@@ -87,6 +87,12 @@ check("forecast: only the next 90 days", all(today.isoformat() < e["date"] <= (t
 check("forecast: only this account's charges", not any(e["name"] == "TuneCrate Family" for e in f["events"]))
 power = [e for e in f["events"] if e["name"] == "Valley Power & Water"]
 check("forecast: a bill that varies is a guess", power and all(e["guess"] for e in power), power)
+visa_card = next(x for x in f["cards"] if x["name"] == "Rewards Visa")
+check("forecast: the Visa's dates are guessed (closes the 17th, paid the 24th from checking)",
+      (visa_card["close_day"], visa_card["due_day"], visa_card["pay_from_name"]) == (17, 24, "Everyday Checking"), visa_card)
+check("forecast: the Visa payment comes from its statement", any(e.get("card_id") == visa_card["account_id"] for e in f["events"]))
+check("forecast: not also as a recurring transfer", not any(e["name"] == "Rewards Visa Payment" for e in f["events"]))
+check("forecast: last month's statement is paid", visa_card["last"]["settled"], visa_card["last"])
 store.save_settings(dc, {"forecast_account": str(f["accounts"][1]["id"]), "forecast_floor": "50000"})
 f2 = insights.forecast(dc)
 check("forecast: the account and warning you chose", f2["account_id"] == f["accounts"][1]["id"] and f2["floor"] == 50000)
@@ -332,10 +338,12 @@ check("a plain CSV still maps columns, with no guesses", generic["format"] == "m
 # ---- statement PDFs bring their balances
 chase = importers.parse("20260104-statements-4321-.pdf", (FIX / "20260104-statements-4321-.pdf").read_bytes())
 st = chase["sections"][0].get("statement")
-check("Chase PDF: the statement's dates and balances", st == {"start": "2025-12-05", "end": "2026-01-04", "opening": 120418, "closing": 9566}, st)
+check("Chase PDF: the statement's dates, balances and due date",
+      st == {"start": "2025-12-05", "end": "2026-01-04", "opening": 120418, "closing": 9566, "due": "2026-02-01"}, st)
 disc = importers.parse("Discover-Statement-20250111-9876.pdf", (FIX / "Discover-Statement-20250111-9876.pdf").read_bytes())
 st = disc["sections"][0].get("statement")
-check("Discover PDF: the statement's balances", st and st["opening"] == 123456 and st["closing"] == 20118, st)
+check("Discover PDF: the statement's balances and due date", st and st["opening"] == 123456 and st["closing"] == 20118
+      and st["due"] == "2025-02-05", st)
 ally = importers.parse("0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b.pdf", (FIX / "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b.pdf").read_bytes())
 sts = [x.get("statement") for x in ally["sections"]]
 check("Ally PDF: each account's beginning and ending balance",
@@ -347,6 +355,67 @@ cres = store.import_commit(c, payload("20260104-statements-4321-.pdf", raw, sect
 check("statement PDF: its balances are kept for checking", cres["statement"] and insights.statements_for(c, card), cres.get("statement"))
 got = insights.statements_for(c, card)[0]
 check("statement PDF: and it adds up", got["agrees"], {k: got[k] for k in ("opening", "closing", "wealthwright", "difference")})
+
+check("statement PDF: its due date is kept", c.execute("SELECT due_date FROM statements WHERE account_id=?", (card,)).fetchone()[0] == "2026-02-01")
+cyc = insights.card_cycle(c, card)
+check("card dates: guessed from the statement", (cyc["close_day"], cyc["due_day"], cyc["source"], cyc["saved"]) == (4, 1, "statement", False), cyc)
+
+# ================================================================ card statements in the cash flow
+check("due date: later the same month", insights._due_after(dt.date(2026, 12, 4), 29) == dt.date(2026, 12, 29))
+check("due date: early the next month", insights._due_after(dt.date(2026, 12, 17), 5) == dt.date(2027, 1, 5))
+check("closing on the 31st in February", insights._close_on_or_before(dt.date(2027, 3, 5), 31) == dt.date(2027, 2, 28))
+check("closing day from a due day", insights.card_cycle(c, checking)["close_day"] is None)
+
+k = store.connect(str(tmp / "cards.db"))
+store.init(str(tmp / "cards.db"))
+k = store.connect(str(tmp / "cards.db"))
+chk = store.save_account(k, {"name": "Checking", "type": "checking"})
+cc = store.save_account(k, {"name": "Card", "type": "credit_card"})
+store.set_balance(k, chk, "2026-06-01", 500000)
+kc = {r["name"]: r["id"] for r in k.execute("SELECT id, name FROM categories")}
+
+
+def kt(acct, d, payee, cents, category="Shopping"):
+    k.execute("""INSERT INTO transactions(account_id, date, original_date, payee, original_description, amount, category_id)
+                 VALUES (?,?,?,?,?,?,?)""", (acct, d, d, payee, payee, cents, kc[category]))
+
+
+kt(cc, "2026-04-20", "Hardware", -30000)                 # April 11 - May 10: $300, paid June 1
+kt(chk, "2026-06-01", "CARD AUTOPAY", -30000, "Transfer")
+kt(cc, "2026-06-01", "Payment thank you", 30000, "Transfer")
+kt(cc, "2026-05-15", "Groceries", -20000)               # May 11 - June 10: $500, not paid yet
+kt(cc, "2026-06-09", "Shoes", -30000)
+kt(cc, "2026-06-12", "Lunch", -10000)                   # June 11 -: $100 so far
+k.commit()
+insights.save_card_cycle(k, cc, {"close_day": 10, "due_day": 5, "pay_from": chk})
+f = insights.forecast(k, chk, 90, today=dt.date(2026, 6, 20))
+cards_ = {x["name"]: x for x in f["cards"]}
+ev = [e for e in f["events"] if e.get("card_id") == cc]
+check("card: the closed statement is due on its date, exactly", ev and ev[0]["date"] == "2026-07-05" and ev[0]["amount"] == -50000
+      and not ev[0]["guess"], ev[:1])
+check("card: the open statement is an estimate", len(ev) >= 2 and ev[1]["date"] == "2026-08-05" and ev[1]["guess"] and ev[1]["so_far"] == 10000, ev[1:2])
+check("card: the panel shows the last statement and the open one",
+      cards_["Card"]["last"]["amount"] == 50000 and cards_["Card"]["current"]["so_far"] == 10000)
+check("card: the earlier statement was paid", insights.card_plans(k, dt.date(2026, 6, 2), dt.date(2026, 6, 30), [])[0]["last"]["settled"])
+check("card: the old payment isn't counted twice", not any(e["name"] == "CARD AUTOPAY" for e in f["events"]) and f["daily_other"] == 0, f["daily_other"])
+late = insights.forecast(k, chk, 30, today=dt.date(2026, 7, 8))
+lev = [e for e in late["events"] if e.get("card_id") == cc]
+check("card: due and not paid yet: expected tomorrow", lev and lev[0]["date"] == "2026-07-09" and lev[0]["late"] == "2026-07-05", lev[:1])
+kt(cc, "2026-07-03", "Payment thank you", 50000, "Transfer")
+k.commit()
+check("card: once paid, it's gone", not [e for e in insights.forecast(k, chk, 30, today=dt.date(2026, 7, 8))["events"]
+                                         if e.get("card_id") == cc and e["date"] < "2026-08-01"])
+other = store.save_account(k, {"name": "Other checking", "type": "checking"})
+store.set_balance(k, other, "2026-06-01", 1000)
+check("card: paid from another account, it's left out here",
+      not [e for e in insights.forecast(k, other, 90, today=dt.date(2026, 6, 20))["events"] if e.get("card_id")])
+expect_error("card dates: both days needed", lambda: insights.save_card_cycle(k, cc, {"close_day": 10}))
+expect_error("card dates: a day of the month", lambda: insights.save_card_cycle(k, cc, {"close_day": 40, "due_day": 5}))
+expect_error("card dates: only for a card", lambda: insights.save_card_cycle(k, chk, {"close_day": 10, "due_day": 5}))
+expect_error("card dates: paid from checking or savings", lambda: insights.save_card_cycle(k, cc, {"close_day": 10, "due_day": 5, "pay_from": cc}))
+insights.forget_card_cycle(k, cc)
+g = insights.card_cycle(k, cc, today=dt.date(2026, 7, 8))
+check("card dates: guessed from payments when there's no statement", g["due_day"] in (1, 2, 3) and g["pay_from"] == chk and not g["saved"], g)
 
 # ---- an older database gets rules.tag
 old_db = tmp / "old.db"
