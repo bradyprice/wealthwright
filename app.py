@@ -325,7 +325,7 @@ def put_review(conn, q, body):
 
 @route("GET", r"/api/reports")
 def get_report(conn, q, body):
-    return insights.period_report(conn, q.get("start"), q.get("end"))
+    return insights.period_report(conn, q.get("start"), q.get("end")) | {"history": insights.spending_history(conn)}
 
 
 @route("GET", r"/api/reports\.csv")

@@ -15,18 +15,8 @@
       <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><path d="M7 10.5L11.5 22 16 12.5 20.5 22 25 10.5" stroke="white" stroke-width="2.8" fill="none" stroke-linejoin="round" stroke-linecap="round"/></svg>
       <span>Wealthwright</span>
     </div>
-    <a href="#/dashboard" data-route="dashboard">Dashboard</a>
-    <a href="#/transactions" data-route="transactions">Transactions</a>
-    <a href="#/recurring" data-route="recurring">Recurring</a>
-    <a href="#/review" data-route="review">Review</a>
-    <a href="#/budget" data-route="budget">Budget</a>
-    <a href="#/trends" data-route="trends">Trends</a>
-    <a href="#/reports" data-route="reports">Reports</a>
-    <a href="#/accounts" data-route="accounts">Accounts</a>
-    <a href="#/import" data-route="import">Import</a>
-    <a href="#/checklist" data-route="checklist">Checklist</a>
-    <a href="#/settings" data-route="settings">Rules &amp; categories</a>
-    <a href="#/customize" data-route="customize">Customize</a>
+    <button type="button" class="goto" id="goto" aria-keyshortcuts="Control+K">Go to… <kbd>Ctrl K</kbd></button>
+    <div class="nav" id="nav"></div>
     <div class="side-foot" id="side-foot"></div>
   </nav>
   <main id="view" tabindex="-1"></main>

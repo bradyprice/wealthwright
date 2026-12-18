@@ -229,12 +229,78 @@ function destroyCharts() { state.charts.forEach((c) => c.destroy()); state.chart
 /* ================================================================ router */
 
 const routes = {
-  dashboard: renderDashboard, transactions: renderTransactions, budget: renderBudget, trends: renderTrends,
+  dashboard: renderDashboard, transactions: renderTransactions, budget: renderBudget,
+  trends: () => renderReports(new URLSearchParams('tab=months')),  // Trends is Reports' Month by month tab now
   accounts: renderAccounts, import: renderImport, settings: renderSettings, checklist: renderChecklist,
   returns: renderReturns, customize: renderCustomize, setup: renderSetup,
   recurring: renderRecurring, review: renderReview, reports: renderReports,
 };
-const NAV_PARENT = { returns: 'transactions' };  // pages without their own sidebar link
+const NAV_PARENT = { returns: 'transactions', trends: 'reports' };  // pages without their own sidebar link
+
+/* The sidebar and the Go to… menu, from one list: group, then [route, name, what it's for, more words to find it by]. */
+const PAGES = [
+  ['Every week', [
+    ['dashboard', 'Dashboard', 'Where things stand: net worth, this month’s spending against the budget, and anything that needs you.', 'home overview net worth'],
+    ['import', 'Import', 'Bring in bank files, or see what came in by itself from your Downloads folder.', 'download upload file csv qfx pdf statement bank'],
+    ['transactions', 'Transactions', 'Every transaction: categorize, split, tag, hide, and mark ones that repeat as recurring.', 'categorize search split tag returns refund'],
+    ['review', 'Review', 'Large charges, new subscriptions and price changes from the last 60 days, to look over.', 'large unusual new subscription price change'],
+    ['accounts', 'Accounts', 'Every account and its balance: update balances, and check accounts against their statements.', 'balance net worth statement card bank'],
+    ['checklist', 'Checklist', 'Your own weekly and end-of-month to-do list.', 'todo routine tasks'],
+  ]],
+  ['Planning', [
+    ['budget', 'Budget', 'This month against your budget, category by category, and your savings buckets.', 'buckets sinking funds plan'],
+    ['recurring', 'Recurring', 'Bills and subscriptions and what they cost a year; where your checking balance is heading, card payments included.', 'bills subscriptions cash flow forecast credit card due'],
+  ]],
+  ['Looking back', [
+    ['reports', 'Reports', 'Any stretch of dates: where the money went, spending over the years, taxes, tags, and month by month by category.', 'trends history taxes year spending over time lifestyle invest'],
+  ]],
+  ['Setup', [
+    ['settings', 'Rules & categories', 'Your categories, the rules that sort transactions, the emailed report, backups and updates.', 'settings rules email backup update'],
+    ['customize', 'Customize', 'What the dashboard and the emailed report show, and cards to add to them.', 'dashboard cards layout ai'],
+  ]],
+];
+
+function buildNav() {
+  $('#nav').replaceChildren(...PAGES.flatMap(([group, pages]) => [h('div', { class: 'side-group' }, group),
+    ...pages.map(([route, name]) => h('a', { href: `#/${route}`, 'data-route': route }, name))]));
+  $('#goto').addEventListener('click', gotoMenu);
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !$('#modal').open) { e.preventDefault(); gotoMenu(); }
+  });
+}
+
+/** Every page, what it's for, and a routine: from anywhere with Ctrl+K. Type to narrow it down; Enter opens the first. */
+function gotoMenu() {
+  const search = h('input', { type: 'search', placeholder: 'Find a page: bills, taxes, balances…', 'aria-label': 'Find a page' });
+  let close = () => {};
+  const items = PAGES.flatMap(([group, pages]) => pages.map(([route, name, what, words]) => ({ group, name,
+    find: `${name} ${what} ${words}`.toLowerCase(),
+    el: h('a', { class: 'goto-item', href: `#/${route}`, onclick: () => close() }, h('b', {}, name), h('span', { class: 'muted small' }, what)) })));
+  const heads = new Map(PAGES.map(([group]) => [group, h('div', { class: 'side-group' }, group)]));
+  const list = h('div', { class: 'goto-list' }, PAGES.map(([group]) => [heads.get(group), items.filter((i) => i.group === group).map((i) => i.el)]));
+  const shown = () => items.filter((i) => !i.el.hidden);
+  const routine = h('div', { class: 'goto-routine small' },
+    h('div', {}, h('b', {}, 'Each week: '), 'Import → Review → Transactions (categorize, and mark repeats as recurring) → Accounts (update balances) → Checklist'),
+    h('div', {}, h('b', {}, 'Each month: '), 'Budget, then Reports. Before a big bill: Recurring → Cash flow.'));
+  search.addEventListener('input', () => {
+    const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+    for (const i of items) i.el.hidden = !words.every((w) => i.find.includes(w));
+    for (const [group, el] of heads) el.hidden = !items.some((i) => i.group === group && !i.el.hidden);
+    routine.hidden = words.length > 0;
+  });
+  search.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && shown()[0]) { e.preventDefault(); shown()[0].el.click(); }
+    if (e.key === 'ArrowDown' && shown()[0]) { e.preventDefault(); shown()[0].el.focus(); }
+  });
+  list.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const s = shown().map((i) => i.el), k = s.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1);
+    (k < 0 ? search : s[Math.min(k, s.length - 1)]).focus();
+  });
+  close = modal('Go to', h('div', { class: 'goto-body' }, search, routine, list));
+  search.focus();
+}
 
 async function refreshMeta() {
   const b = await api('GET', '/api/bootstrap');
@@ -329,6 +395,7 @@ try {
   const theme = localStorage.getItem('wealthwright-theme');
   if (theme) document.documentElement.dataset.theme = theme;
 } catch { /* storage blocked: follow the system theme */ }
+buildNav();
 (async () => {
   try { await refreshMeta(); } catch (e) { fail(e); }
   await render();
@@ -361,7 +428,7 @@ window.addEventListener('focus', () => { scanInbox(); autoSync(); });
 /* ================================================================ savings switch */
 
 /* Categories marked "savings" (Rules & categories) can be left out of Budget's totals with its switch (Budget and
-   Compare share it). It's remembered in this browser. Trends shows savings as a line of their own instead. */
+   Compare share it). It's remembered in this browser. Reports' Month by month shows savings as a line of their own instead. */
 function savingsPrefs() { try { return JSON.parse(localStorage.getItem('wealthwright-savings') || '{}'); } catch { return {}; } }
 const savingsOn = (page) => savingsPrefs()[page] !== false;
 const withSavings = (url, page) => (savingsOn(page) ? url : url + (url.includes('?') ? '&' : '?') + 'savings=0');
@@ -1308,7 +1375,7 @@ async function renderChecklist() {
         h('b', { class: x.amount < 0 ? 'neg' : 'pos' }, money(x.amount, true)), ' to invest',
         h('span', { class: 'muted' }, ' (spending includes what went into the buckets, not what was spent from them)'),
         x.uncategorized ? h('span', { class: 'muted' }, ` · ${x.uncategorized} uncategorized not counted yet`) : null,
-        ' · ', h('a', { href: '#/trends' }, 'see the trend'));
+        ' · ', h('a', { href: '#/reports?tab=months' }, 'see the trend'));
     }
     if (it.auto && it.auto.startsWith('bucket:') && x.owed) {
       return h('div', { class: 'ck-hint todo' }, 'Move ', h('b', {}, money(x.owed)), ` to checking (spent since ${shortDate(x.since)}) · `, h('a', { href: '#/budget' }, 'Budget'));
@@ -2109,7 +2176,7 @@ function ordinal(n) {
 
 /* ================================================================ trends */
 
-async function renderTrends() {
+async function renderTrends(top) {
   const [t, inv] = await Promise.all([api('GET', '/api/trends?months=12'), api('GET', '/api/invest?months=12')]);
   const months = t.months;
   const head = h('tr', {}, h('th', {}, 'Category'), months.map((m) => h('th', { class: 'num' }, MONTHS[Number(m.slice(5)) - 1] + (m.endsWith('-01') ? ` ’${m.slice(2, 4)}` : ''))),
@@ -2131,7 +2198,8 @@ async function renderTrends() {
   const investCanvas = h('canvas', { 'aria-label': 'Left to invest each month' });
   const investCard = investCardEl(inv.months, investCanvas);
   setView(
-    h('div', { class: 'head' }, h('h1', {}, 'Trends'), h('span', { class: 'muted' }, 'Last 12 months')),
+    top || h('div', { class: 'head' }, h('h1', {}, 'Trends')),
+    h('p', { class: 'muted', style: 'margin-top:0' }, 'The last 12 months, category by category. Click an amount to see its transactions.'),
     investCard,
     h('h3', {}, 'Spending by category'),
     t.rows.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, head),
@@ -2811,7 +2879,7 @@ async function renderSettings(params) {
   const savingsBox = (c, parent) => {
     if (c.kind !== 'expense') return '';
     if (parent && parent.savings) return h('input', { type: 'checkbox', checked: true, disabled: true, title: `${parent.name} is savings, so its sub-categories are too`, 'aria-label': `${c.name} is savings` });
-    const cb = h('input', { type: 'checkbox', checked: !!c.savings, 'aria-label': `${c.name} is savings`, title: 'Savings: shown as its own line on Trends, and Budget can leave it out',
+    const cb = h('input', { type: 'checkbox', checked: !!c.savings, 'aria-label': `${c.name} is savings`, title: 'Savings: shown as its own line on Reports (Month by month), and Budget can leave it out',
       onchange: () => save(c, { savings: cb.checked }, true) });
     return cb;
   };
@@ -2878,7 +2946,7 @@ async function renderSettings(params) {
     })),
     h('div', { class: 'table-wrap' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Type / where'), h('th', { class: 'num' }, 'Monthly budget'),
-        h('th', { style: 'text-align:center', title: 'Savings categories are their own line on Trends, and Budget has a switch to leave them out' }, 'Savings'), h('th', {}))),
+        h('th', { style: 'text-align:center', title: 'Savings categories are their own line on Reports (Month by month), and Budget has a switch to leave them out' }, 'Savings'), h('th', {}))),
       h('tbody', {}, catRows))),
     h('p', { class: 'muted small' }, 'Sub-categories take their parent’s type. Transfer and Reimbursable categories never count as spending or income, so you can add your own (say, “Credit card payment” or “Savings transfer”) as type Transfer.'),
     h('h3', {}, 'Monthly report'),

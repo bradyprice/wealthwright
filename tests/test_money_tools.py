@@ -484,6 +484,28 @@ insights.save_share(sp, k75)
 check("share: back to all of it", mine()["share"] is None and mine()["mine"] == -7500)
 check("share: the forecast still has the whole charge", any(e["amount"] == -7500 for e in insights.forecast(sp, sa, 30, today=day)["events"]))
 
+# ---- spending over time (Reports)
+hist = insights.spending_history(sp, day)
+check("history: every month from the first to this one", [m["month"] for m in hist["months"]] == [f"2026-{m:02d}" for m in range(1, 13)],
+      [m["month"] for m in hist["months"]])
+check("history: a month's spending", hist["months"][0]["spent"] == 7500 + 8000 + 1000 + 1400 + 4500 + 1200 and hist["months"][-1]["spent"] == 0,
+      hist["months"][0])
+check("history: this year so far, counted by the months gone by",
+      len(hist["years"]) == 1 and hist["years"][0]["so_far"] and abs(hist["years"][0]["months"] - (11 + 14 / 31)) < 0.01, hist["years"])
+check("history: one account, nothing missing", hist["complete_from"] is None)
+card2 = store.save_account(sp, {"name": "New card", "type": "credit_card"})
+sp.execute("INSERT INTO transactions(account_id, date, original_date, payee, original_description, amount, category_id) VALUES (?,?,?,?,?,?,?)",
+           (card2, "2026-10-10", "2026-10-10", "SHOP", "SHOP", -500, spc["Shopping"]))
+sp.commit()
+hist = insights.spending_history(sp, day)
+check("history: a new account with little spending doesn't count", insights.spending_history(sp, day)["complete_from"] is None)
+sp.execute("INSERT INTO transactions(account_id, date, original_date, payee, original_description, amount, category_id) VALUES (?,?,?,?,?,?,?)",
+           (card2, "2026-11-10", "2026-11-10", "SHOP", "SHOP", -900000, spc["Shopping"]))
+sp.commit()
+hist = insights.spending_history(sp, day)
+check("history: months before an account's first transaction are flagged", (hist["complete_from"], hist["late_account"]) == ("2026-11", "New card"),
+      (hist["complete_from"], hist["late_account"]))
+
 # ---- an older database gets rules.tag
 old_db = tmp / "old.db"
 store.init(str(old_db))

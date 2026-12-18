@@ -57,13 +57,17 @@ Tip: on an account's **History** you can paste past month-end balances (`2025-10
 
 Open **Wealthwright demo** from the Start menu (or **Start demo.cmd**, or `python app.py --demo`). It opens the same app with two years of a made-up family's money, on its own address, and says "Demo: made-up data" in the corner. It's rebuilt every time it starts, so try anything. It can't reach your data, your Downloads folder, your Gmail or your banks.
 
+## Finding your way around
+
+The sidebar is grouped by when you'd use each page: **Every week** (Dashboard, Import, Transactions, Review, Accounts, Checklist), **Planning** (Budget, Recurring), **Looking back** (Reports) and **Setup** (Rules & categories, Customize). **Go to…** at the top, or **Ctrl+K** from anywhere, lists every page with what it's for and a suggested routine; type to find one ("bills", "taxes", "balances") and press Enter.
+
 ## Monthly routine (about 10 minutes)
 
 1. Open Wealthwright, go to **Import**, and expand **This month's downloads**. It lists every account, marks the ones that are due, and links to each site.
 2. On each site, download the month's activity: QFX/OFX (Quicken) where offered, the statement CSV for Venmo, and the **Positions** CSV for Fidelity. You don't need to do anything with the files.
 3. Switch back to Wealthwright. Files in your Downloads folder import themselves (see below).
 4. **Update balances** for accounts without files, such as a 401(k) or a 529.
-5. Categorize anything left over, then check Budget.
+5. Categorize anything left over, marking anything that repeats as recurring (⋯ → **Repeats…**), then check Budget.
 6. **Budget → Email report…** to send the month's report (see below).
 
 ## Recurring
@@ -102,7 +106,9 @@ Tags are labels that cut across categories: a trip, a project, Tax-deductible, H
 
 ## Reports
 
-**Reports** covers any stretch of time: this year, last year, the last 12 months, or your own dates. It shows money in, spent, saved and invested, and left over (each beside the same number of days just before); a chart of where the money went; spending by category with a monthly average and its share; income; a **For taxes** list (your Giving category and tags such as Tax-deductible or HSA); and totals by tag. Every line opens its transactions. **Save as CSV** or **Print or save as PDF**.
+**Reports** covers any stretch of time: this year, last year, the last 12 months, or your own dates. It shows money in, spent, saved and invested, and left over (each beside the same number of days just before); a chart of where the money went; spending by category with a monthly average and its share; income; a **For taxes** list (your Giving category and tags such as Tax-deductible or HSA); and totals by tag. Every line opens its transactions, and so does each band of the chart. **Save as CSV** or **Print or save as PDF**.
+
+**Spending over time**, also on Reports, is every month you have, with a 12-month average line and a row per year (spent a month, the change from the year before, and spending as a share of money in), so spending that creeps up over the years shows. Click a month to see its report. If an account's transactions start later than the others, the months before are drawn paler and left out of the comparisons, since they're missing that account's spending; importing its older history fills them in.
 
 Spending here is what was actually spent, including from savings buckets, and savings categories show as Saved and invested.
 
@@ -161,11 +167,11 @@ Categories have two levels: a top-level category (Food) and its sub-categories (
 
 ## Checklist
 
-**Checklist** holds your own finance routine: weekly items that start fresh every Monday, and end-of-month items (for last month until the 25th, then this month). Tick items off as you go. **Edit list** lets you add, reword, reorder or delete items, set how often each one comes up, and add links (one per line, `Label | https://…`, or `#/import` for a page in Wealthwright). Some items show a live note from your data: accounts that haven't been imported in over a week, balances not updated in a month, how many transactions are uncategorized, what to move out of each savings bucket, and how much is left to invest. The list and its links are kept in your Wealthwright data file, not in the code.
+**Checklist** holds your own finance routine: weekly items that start fresh every Monday, and end-of-month items (for last month until the 25th, then this month). Tick items off as you go. **Edit list** lets you add, reword, reorder or delete items, set how often each one comes up, and add links (one per line, `Label | https://…`, or `#/import` for a page in Wealthwright). Some items show a live note from your data: accounts that haven't been imported in over a week, accounts whose balance is over a week old, how many transactions are uncategorized, what to move out of each savings bucket, and how much is left to invest. The list and its links are kept in your Wealthwright data file, not in the code.
 
 ## To invest
 
-**Trends** opens with **To invest**: each month's income minus spending, where spending includes what went into the savings buckets but not what was spent from them, transfers or hidden transactions. It shows last month, this month so far, the average, the total, and a bar for each month (click one to open that month's budget). The end-of-month checklist item shows the same number.
+**Reports → Month by month** (what used to be Trends) opens with **To invest**: each month's income minus spending, where spending includes what went into the savings buckets but not what was spent from them, transfers or hidden transactions. It shows last month, this month so far, the average, the total, and a bar for each month (click one to open that month's budget). The end-of-month checklist item shows the same number.
 
 ## Budget types
 
@@ -212,13 +218,13 @@ A rule says: "when the bank's description contains this text, use this category.
 
 The **accounts** and **categories** filters on Transactions take several at once: open one and tick what you want. Switch it to **All except these** to see everything but what you ticked (say, all accounts but the 401(k), or all categories but Transfers and Income). Ticking a category with sub-categories includes them. **Reset filters** (next to the search box, or in the empty list) goes back to this month with every account and category. The totals above the list follow the filters, and the filters stay put while you visit other pages.
 
-## Trends and savings buckets
+## Month by month and savings buckets
 
-On **Trends**, a savings bucket counts what you set aside in it each month: **Spending before buckets**, plus **Set aside in buckets**, makes **Total spending**, which everything below it uses, not what you spent from it, so the bottom line matches **To invest**. What you pulled from each bucket every month is in its own table, **Pulled from savings buckets**, below; it isn't added to the totals.
+On **Reports → Month by month**, a savings bucket counts what you set aside in it each month: **Spending before buckets**, plus **Set aside in buckets**, makes **Total spending**, which everything below it uses, not what you spent from it, so the bottom line matches **To invest**. What you pulled from each bucket every month is in its own table, **Pulled from savings buckets**, below; it isn't added to the totals.
 
 ## Savings categories
 
-Tick **Savings** next to a category on **Rules & categories** for money you put away rather than spend (a Roth IRA, a 529, an emergency fund). Ticking a top-level category covers its sub-categories. **Trends** then shows them as their own **Savings** line under Total spending, and the last line becomes income − spending − savings. **Budget** gets an **Include savings** switch (it remembers your setting): off leaves savings out of the budget's spending, budgets and totals. Left to invest is always income − spending − savings. The emailed report shows spending without savings, with a separate **Into savings** amount and what was **left over**.
+Tick **Savings** next to a category on **Rules & categories** for money you put away rather than spend (a Roth IRA, a 529, an emergency fund). Ticking a top-level category covers its sub-categories. **Reports → Month by month** then shows them as their own **Savings** line under Total spending, and the last line becomes income − spending − savings. **Budget** gets an **Include savings** switch (it remembers your setting): off leaves savings out of the budget's spending, budgets and totals. Left to invest is always income − spending − savings. The emailed report shows spending without savings, with a separate **Into savings** amount and what was **left over**.
 
 ## Returns
 

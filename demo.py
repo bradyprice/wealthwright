@@ -233,8 +233,8 @@ def build(path):
     for text, category in (("GREEN BASKET", "Groceries"), ("LUNA TAQUERIA", "Dining Out"), ("CORNER FUEL", "Gas & Fuel"),
                            ("STREAMNEST, TUNECRATE, CLOUDSHELF", "Subscriptions")):
         c.execute("INSERT INTO rules(match_text, category_id) VALUES (?,?)", (text, cat[category]))
-    for text, freq, auto in (("Download this week's bank files", "weekly", "downloads"), ("Categorize anything new", "weekly", "uncategorized"),
-                             ("Review returns", "weekly", "returns"), ("Update investment balances", "monthly", "balances"),
+    for text, freq, auto in (("Download this week's bank files", "weekly", "downloads"), ("Categorize anything new, and mark repeats as recurring", "weekly", "uncategorized"),
+                             ("Review returns", "weekly", "returns"), ("Update every account's balance", "weekly", "balances"),
                              ("Decide what to invest", "monthly", "invest")):
         store.save_checklist_item(c, {"text": text, "freq": freq, "auto": auto, "links": []})
     c.execute("UPDATE imports SET added=(SELECT COUNT(*) FROM transactions t WHERE t.import_id = imports.id)")

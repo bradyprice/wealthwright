@@ -1,5 +1,13 @@
 # What's new
 
+## 0.10.4
+
+- **Easier to find your way around.** The sidebar is grouped by when you'd use each page: every week, planning, looking back, and setup. **Go to…** at the top (or **Ctrl+K** anywhere) lists every page with what it's for and a suggested weekly and monthly routine. Type to find one, like "bills" or "taxes".
+- **Trends is now part of Reports**, as its **Month by month** tab. Old links still work.
+- **Spending over time**, new on Reports: every month you have, with a 12-month average line and a row per year, so you can see if spending is creeping up. Click a month to see its report. If one account's history starts later than the others, the earlier months are drawn paler and left out of the comparisons, since they're missing that account.
+- **Click into the flow chart** on Reports: each band opens its transactions for those dates.
+- The checklist's balances note now lists every account whose balance is over a week old, not just the ones you update by hand.
+
 ## 0.10.3
 
 - **Your share of a bill.** Split a bill with someone, like a membership? On **Recurring → Bills & subscriptions**, click **Your share…** and enter your part as a percentage or a fixed amount. The totals then count only what's yours. Cash flow still shows the whole charge, since that's what leaves your account.

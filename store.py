@@ -698,7 +698,7 @@ def save_fund(conn, category_id, data):
 
 CHECKLIST_HINTS = {  # auto value -> what Wealthwright can tell you about it
     "downloads": "Accounts whose newest imported data is over a week old",
-    "balances": "Balance-only accounts not updated in a month",
+    "balances": "Accounts whose balance is over a week old",
     "uncategorized": "How many transactions still need a category",
     "invest": "Income minus spending (bucket set-asides in, bucket purchases out) for the month",
     "returns": "Purchases and their returns still to review",
@@ -723,9 +723,9 @@ def _checklist_hint(conn, auto, month):
                and (not a["data_through"] or (t - dt.date.fromisoformat(a["data_through"][:10])).days > 7)]
         return {"ok": not old, "text": "Everything's within the last week" if not old else "Over a week old: " + ", ".join(old)}
     if auto == "balances":
-        old = [a["name"] for a in accounts(conn) if not a["closed"] and not a["track_spending"]
-               and (not a["balance_date"] or (t - dt.date.fromisoformat(a["balance_date"])).days > 30)]
-        return {"ok": not old, "text": "All updated in the last month" if not old else "Not updated in a month: " + ", ".join(old)}
+        old = [a["name"] for a in accounts(conn) if not a["closed"]
+               and (not a["balance_date"] or (t - dt.date.fromisoformat(a["balance_date"][:10])).days > 7)]
+        return {"ok": not old, "text": "All updated in the last week" if not old else "Over a week old: " + ", ".join(old)}
     if auto == "uncategorized":
         n = conn.execute("""SELECT COUNT(*) FROM transactions t JOIN accounts a ON a.id = t.account_id AND a.track_spending = 1
                             WHERE t.category_id IS NULL AND t.hidden = 0

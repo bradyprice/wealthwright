@@ -677,6 +677,59 @@ def period_report(conn, start, end):
             "tags": tags, "tax": tax}
 
 
+def spending_history(conn, today=None):
+    """Spent and money in, month by month, as far back as there's anything: for spending that creeps up over the
+    years. Counted like the rest of Reports: savings categories apart, transfers and hidden transactions out."""
+    today = today or _today()
+    sav = store.savings_ids(conn)
+    cats = {c["id"]: c for c in store.categories(conn)}
+    spent, income = defaultdict(int), defaultdict(int)
+    for l in conn.execute("""SELECT substr(l.date, 1, 7) AS m, l.category_id, SUM(l.amount) AS amount FROM lines l
+                               JOIN accounts a ON a.id = l.account_id AND a.track_spending = 1
+                              WHERE l.date <= ? GROUP BY m, l.category_id""", (today.isoformat(),)):
+        c = cats.get(l["category_id"])
+        if not c or l["category_id"] in sav:
+            continue
+        if c["kind"] == "expense":
+            spent[l["m"]] -= l["amount"]
+        elif c["kind"] == "income":
+            income[l["m"]] += l["amount"]
+    out = {"months": [], "years": [], "complete_from": None, "late_account": None, "today": today.isoformat()}
+    if not spent:
+        return out
+    this, m = today.isoformat()[:7], min(spent)
+    while m <= this:
+        out["months"].append({"month": m, "spent": spent.get(m, 0), "income": income.get(m, 0)})
+        m = _add_months(dt.date.fromisoformat(m + "-01"), 1).isoformat()[:7]
+    # Months before every account in use now has transactions are missing some spending (or the account is new).
+    starts = conn.execute("""SELECT a.id, a.name, MIN(t.date) AS first FROM transactions t JOIN accounts a ON a.id = t.account_id
+                              WHERE a.track_spending = 1 AND a.closed = 0 GROUP BY a.id HAVING MAX(t.date) >= ?""",
+                          ((today - dt.timedelta(days=90)).isoformat(),)).fetchall()
+    late = None
+    for r in sorted(starts, key=lambda r: r["first"], reverse=True):  # the last to start that carries real spending
+        since = conn.execute("""SELECT l.account_id = ? AS mine, SUM(l.amount) AS amount FROM lines l
+                                  JOIN accounts a ON a.id = l.account_id AND a.track_spending = 1
+                                  JOIN categories c ON c.id = l.category_id AND c.kind = 'expense'
+                                 WHERE l.date >= ? GROUP BY mine""", (r["id"], r["first"])).fetchall()
+        part = {x["mine"]: -x["amount"] for x in since}
+        if part.get(1, 0) >= 0.1 * sum(part.values()):
+            late = r
+            break
+    if late and late["first"][:7] > out["months"][0]["month"]:  # all histories start partway into some month
+        full = late["first"][:7] if late["first"].endswith("-01") else \
+            _add_months(dt.date.fromisoformat(late["first"][:7] + "-01"), 1).isoformat()[:7]
+        if full > out["months"][0]["month"]:
+            out["complete_from"], out["late_account"] = min(full, this), late["name"]
+    for y in sorted({x["month"][:4] for x in out["months"]}):
+        ms = [x for x in out["months"] if x["month"][:4] == y]
+        n = len(ms)
+        if y == this[:4]:  # this month counts for the part of it that's gone by
+            n += today.day / int(store._month_end(this)[8:]) - 1
+        out["years"].append({"year": int(y), "spent": sum(x["spent"] for x in ms), "income": sum(x["income"] for x in ms),
+                             "months": round(n, 3), "from": ms[0]["month"], "so_far": y == this[:4]})
+    return out
+
+
 def report_csv(conn, start, end):
     import csv
     import io
