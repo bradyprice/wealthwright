@@ -2605,19 +2605,18 @@ function checklistEl() {
   if (!open.length) return null;
   const ago = (d) => { const n = daysSince(d.slice(0, 10)); return n === 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`; };
   const rows = open.map((a) => {
-    // Transaction accounts are due 25 days after the last import, or sooner when the newest data in their files is
-    // over 45 days old (an old file imported today doesn't make an account current; a quiet month is fine).
-    // Balance-only accounts are due when the balance is 25 days old.
-    const old = (d, n) => !d || daysSince(d.slice(0, 10)) > n;
-    const due = a.track_spending ? old(a.last_import, 25) || old(a.data_through, 45) : old(a.balance_date, 25);
+    // Due when the newest data (or, for a balance-only account, the balance) is over a week old, the same rule as the
+    // Checklist's notes (_checklist_hint in store.py). When it was imported doesn't matter: an old file can be imported today.
+    const old = (d) => !d || daysSince(d.slice(0, 10)) > 7;
+    const due = a.track_spending ? !a.last_import || old(a.data_through) : old(a.balance_date);
     const what = a.track_spending
-      ? (a.last_import ? `imported ${ago(a.last_import)}` + (a.data_through ? `, through ${shortDate(a.data_through)}` : '') : 'never imported')
+      ? (a.last_import ? (a.data_through ? `data through ${shortDate(a.data_through)} (${ago(a.data_through)}), ` : '') + `imported ${ago(a.last_import)}` : 'never imported')
       : (a.balance_date ? `balance from ${ago(a.balance_date)}` : 'no balance yet');
     const url = siteFor(a);
     return h('tr', {},
       h('td', {}, h('b', {}, a.name), h('div', { class: 'muted small' },
         FILE_KINDS[a.last_format] ? [h('span', { style: 'color:var(--text)' }, `Download: ${FILE_KINDS[a.last_format]}`), ' · '] : null, what)),
-      h('td', {}, h('span', { class: 'badge ' + (due ? 'warn' : 'ok') }, due ? 'due' : 'done')),
+      h('td', {}, h('span', { class: 'badge ' + (due ? 'warn' : 'ok') }, due ? 'due' : 'up to date')),
       h('td', { class: 'num', style: 'white-space:nowrap' },
         url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Open site ↗') : null,
         !a.track_spending ? btn('Update balance', updateBalancesModal, 'link') : null,
@@ -2625,8 +2624,8 @@ function checklistEl() {
   });
   const dueCount = rows.filter((r) => r.querySelector('.badge.warn')).length;
   return h('details', { class: 'card', style: 'margin-bottom:14px', open: dueCount > 0 },
-    h('summary', { style: 'cursor:pointer; font-weight:600' }, `This month’s downloads · ${dueCount ? `${dueCount} due` : 'all done'}`),
-    h('p', { class: 'muted small' }, 'Open each site, download the file, and come back. With automatic import on, that’s all. “Set link” saves the exact download page so it’s one click next month.'),
+    h('summary', { style: 'cursor:pointer; font-weight:600' }, `Downloads · ${dueCount ? `${dueCount} due` : 'all up to date'}`),
+    h('p', { class: 'muted small' }, 'An account is due once its newest data is over a week old. Open its site, download the file, and come back. With automatic import on, that’s all. “Set link” saves the exact download page so it’s one click next time.'),
     h('table', { class: 'small' }, h('tbody', {}, rows)));
 }
 

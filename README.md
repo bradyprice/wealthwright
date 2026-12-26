@@ -63,7 +63,7 @@ The sidebar is grouped by when you'd use each page: **Every week** (Dashboard, I
 
 ## Monthly routine (about 10 minutes)
 
-1. Open Wealthwright, go to **Import**, and expand **This month's downloads**. It lists every account, marks the ones that are due, and links to each site.
+1. Open Wealthwright, go to **Import**, and expand **Downloads**. It lists every account, marks the ones that are due (their newest data is over a week old, however recently you imported it), and links to each site.
 2. On each site, download the month's activity: QFX/OFX (Quicken) where offered, the statement CSV for Venmo, and the **Positions** CSV for Fidelity. You don't need to do anything with the files.
 3. Switch back to Wealthwright. Files in your Downloads folder import themselves (see below).
 4. **Update balances** for accounts without files, such as a 401(k) or a 529: from the checklist item, **Go to…**, Accounts or the Dashboard. Balances over a week old come first; ones updated lately (usually by an import) are folded away.
@@ -136,7 +136,7 @@ Once you turn it on (in the setup guide, or on Import), Wealthwright watches you
 - Where a bank offers **QFX**, choose it over CSV: it carries the account number, so it can import on its own.
 - Only bank files Wealthwright recognizes are picked up. Anything else in the folder is ignored. Files are never moved, changed or deleted, and each one is handled once. Only files from the last 60 days are considered.
 - Change the folder or switch this off in the same panel. Every automatic import shows under **Recent imports** with an **Undo**.
-- **"Set link"** in the checklist saves the exact page where each bank lets you download activity, so next month it's one click away.
+- **"Set link"** in the checklist saves the exact page where each bank lets you download activity, so next time it's one click away.
 
 ### Automatic bank sync (optional, paid)
 
@@ -307,7 +307,7 @@ Without Gmail connected, **Download email draft** still saves a `.eml` file with
 | Fidelity | Positions page → Download (balances). Activity & Orders → Download (transactions, for a cash management account). |
 | Retirement, 529, loans | Update balances by hand on the Accounts page. |
 
-**Import → This month's downloads** shows the file type that last worked for each account ("Download: Quicken (QFX)").
+**Import → Downloads** shows the file type that last worked for each account ("Download: Quicken (QFX)").
 
 Menu names change from time to time. If a CSV isn't recognized, Wealthwright shows a column mapper and remembers your answer for that layout.
 

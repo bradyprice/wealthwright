@@ -1,5 +1,10 @@
 # What's new
 
+## 0.10.9
+
+- **Import tells you sooner when an account needs a download.** An account is now due once its newest data is over a week old, however recently you imported it. Before, it could say "done" with data over a month old. It's the same rule the Checklist uses, so the two agree. Accounts where you only keep a balance are due when the balance is over a week old.
+- The list on Import is now called **Downloads**, and shows how far each account's data goes.
+
 ## 0.10.8
 
 - **Put money into a bucket from the Checklist.** Each savings bucket item on the Checklist now has a **Put money in once…** button next to what to move to checking, for a bonus or gift going into that bucket.
