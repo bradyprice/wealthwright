@@ -80,6 +80,7 @@ const eyeIcon = (off) => lineIcon(['M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2
 const noteIcon = () => lineIcon(['M4 4h16v12H8l-4 4z', 'M8 8.5h8', 'M8 12h5']);
 const scissorsIcon = () => lineIcon(['M6 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', 'M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', 'M20 4L8.1 15.9', 'M14.5 14.5L20 20', 'M8.1 8.1L12 12']);
 const dotsIcon = () => lineIcon(['M5 12h.01', 'M12 12h.01', 'M19 12h.01']);
+const tagIcon = () => lineIcon(['M3.5 12.5v-9h9l8.5 8.5-9 9z', 'M8 8h.01']);
 const trashIcon = () => lineIcon(['M4 6h16', 'M9 6V3.5h6V6', 'M6 6l1 14.5h10L18 6', 'M10 10.5v6', 'M14 10.5v6']);
 const ruleIcon = () => lineIcon(['M13 2.5L4.5 13.5H12l-1 8 8.5-11H12z']);  // a bolt: it happens by itself from now on
 const repeatIcon = () => lineIcon(['M20.5 12a8.5 8.5 0 1 1-2.6-6.1L20.5 8.5', 'M20.5 3.5v5h-5']);
@@ -1058,6 +1059,8 @@ async function offerTransferPair(t, onDone) {
   });
 }
 
+const onlyTag = (name) => { location.hash = '#/transactions?' + new URLSearchParams({ tag: name }); };
+
 function txRow(t, ctx) {
   const tr = h('tr');
   tr._id = t.id;
@@ -1115,7 +1118,10 @@ function txRow(t, ctx) {
     h('td', {}, date, moved),
     h('td', { class: 'txn-payee' }, payee, t.hidden ? h('span', { class: 'badge', style: 'margin-left:6px' }, 'hidden') : null,
       noteLine, subText ? h('div', { class: 'txn-sub', title: subText }, subText) : null,
-      t.recurring || (t.tags && t.tags.length) ? h('div', { class: 'txn-tags' }, t.recurring ? recurringChip(t, () => ctx.reload(t.id)) : null, (t.tags || []).map((g) => tagChip(g, null, () => { location.hash = '#/transactions?' + new URLSearchParams({ tag: g }); }))) : null),
+      t.recurring || (t.tags || []).length || partTags(t).length ? h('div', { class: 'txn-tags' }, t.recurring ? recurringChip(t, () => ctx.reload(t.id)) : null,
+        (t.tags || []).map((g) => tagChip(g, null, () => onlyTag(g))),
+        partTags(t).map(([g, cents]) => h('span', { class: 'tag click', title: `Only ${money(Math.abs(cents))} of this is tagged ${g}. Click to see only ${g}`, onclick: () => onlyTag(g) },
+          `${g} · ${money(Math.abs(cents))}`))) : null),
     h('td', { class: 'txn-cat' }, catCell),
     h('td', { class: 'muted small' }, t.account_name),
     h('td', { class: 'num' }, amountEl(t.amount)),
@@ -1172,7 +1178,9 @@ function txModal(t, onDone) {
     field('Amount', amt), field('Direction', dir),
     split ? field('Category', h('span', { style: 'padding:6px 0' }, `Split across ${t.splits.length} categories`), 'full') : field('Category', cat, 'full'),
     field('Notes', notes, 'full'),
-    h('div', { class: 'field full' }, h('span', { class: 'small muted' }, 'Tags'), tags.el),
+    h('div', { class: 'field full' }, h('span', { class: 'small muted' }, 'Tags'), tags.el,
+      !isNew && h('span', { class: 'small muted' }, partTags(t).length ? `On part of it: ${partTags(t).map(([g, c]) => `${g} (${money(Math.abs(c))})`).join(', ')}. Change those in Split…`
+        : 'These cover the whole transaction. To tag only part of it, use Split…')),
     h('label', { class: 'check full' }, hidden, 'Hide from spending, budgets and reports'),
     !isNew && h('p', { class: 'muted small full', style: 'margin:0' },
       `From the bank: “${t.original_description || t.payee}” on ${t.original_date}` + (t.account_name ? ` · ${t.account_name}` : '')));
@@ -1213,9 +1221,11 @@ function splitModal(t, onSaved) {
   const total = Math.abs(t.amount);
   let autoFirst = !t.splits.length;
   const lines = t.splits.length
-    ? t.splits.map((s) => ({ category_id: s.category_id, value: sign * s.amount, memo: s.memo || '', hidden: !!s.hidden }))
-    : [{ category_id: t.category_id, value: total, memo: '', hidden: false }, { category_id: null, value: null, memo: '', hidden: false }];
+    ? t.splits.map((s) => ({ category_id: s.category_id, value: sign * s.amount, memo: s.memo || '', hidden: !!s.hidden, tags: s.tags || [] }))
+    : [{ category_id: t.category_id, value: total, memo: '', hidden: false, tags: [] }, { category_id: null, value: null, memo: '', hidden: false, tags: [] }];
+  let whole = [...(t.tags || [])];  // tags on the whole transaction, which cover every line
   const rowsBox = h('div');
+  const wholeBox = h('div', { style: 'margin-top:6px' });
   const status = h('div', { class: 'small', style: 'margin-top:6px' });
   const saveBtn = btn('Save split', save, 'primary');
 
@@ -1233,29 +1243,45 @@ function splitModal(t, onSaved) {
       h('b', { class: left === 0 ? 'pos' : 'neg' }, left === 0 ? 'Balanced' : `${money(Math.abs(left))} ${left > 0 ? 'left to assign' : 'too much'}`));
     saveBtn.disabled = left !== 0 || lines.length < 2 || lines.some((l) => !l.value);
   }
-  function paintRows() {
+  /** Keep what's in each line's tag box, a half-typed tag included, before it's redrawn or saved. */
+  function keepTags() {
+    for (const l of lines) if (l.editor) { l.tags = l.editor.get(); l.editor = null; }
+  }
+  function paintRows(focus = null) {
+    keepTags();
     rowsBox.replaceChildren(...lines.map((l, i) => {
       const amt = h('input', { class: 'money', inputmode: 'decimal', value: l.value == null ? '' : dollars(l.value), placeholder: '0.00', 'aria-label': 'Amount',
         oninput: () => { l.value = toCents(amt.value); if (i === 0) autoFirst = false; else rebalance(); paintStatus(); } });
       const eye = h('button', { class: 'icon' + (l.hidden ? ' on' : ''), 'aria-pressed': String(l.hidden),
         title: l.hidden ? 'Hidden: this line doesn’t count in spending, budgets or reports. Click to count it again.' : 'Hide just this line from spending, budgets and reports',
         'aria-label': l.hidden ? 'Count this line again' : 'Hide this line', onclick: () => { l.hidden = !l.hidden; paintRows(); } }, eyeIcon(l.hidden));
-      return h('div', { class: 'split-row' + (l.hidden ? ' dim' : '') },
+      const tagBtn = h('button', { class: 'icon' + (l.tags.length ? ' on' : ''), title: 'Tag just this line', 'aria-label': 'Tag just this line', 'aria-expanded': String(!!l.tagging),
+        onclick: () => { l.tagging = !l.tagging; paintRows(l.tagging ? l : null); } }, tagIcon());
+      if (l.tagging) l.editor = tagEditor(l.tags);
+      const row = h('div', { class: 'split-row' + (l.hidden ? ' dim' : '') },
         categorySelect(l.category_id, (v) => { l.category_id = v ? Number(v) : null; }, { blank: 'Uncategorized' }),
         amt,
         h('input', { class: 'memo', value: l.memo, placeholder: 'Memo (optional)', 'aria-label': 'Memo', oninput: (e) => { l.memo = e.target.value; } }),
-        eye,
+        tagBtn, eye,
         h('button', { class: 'icon', 'aria-label': 'Remove line', disabled: lines.length <= 2, onclick: () => { lines.splice(i, 1); rebalance(); paintRows(); } }, '✕'));
+      const under = l.editor ? l.editor.el : l.tags.length ? h('div', { class: 'txn-tags' }, l.tags.map((g) => tagChip(g, () => { l.tags = l.tags.filter((x) => x !== g); paintRows(); }))) : null;
+      return h('div', {}, row, under && h('div', { class: 'split-tags' }, under));
     }));
+    const box = focus && focus.editor && focus.editor.el.querySelector('input');
+    if (box) box.focus();
+    fill(wholeBox, whole.length ? [h('span', { class: 'small muted' }, 'On the whole transaction, so on every line: '),
+      whole.map((g) => tagChip(g, () => { whole = whole.filter((x) => x !== g); paintRows(); }))] : null);
     paintStatus();
   }
   async function save() {
+    keepTags();
     try {
       const u = await api('PUT', `/api/transactions/${t.id}/splits`, {
-        splits: lines.map((l) => ({ category_id: l.category_id, amount: sign * (l.value || 0), memo: l.memo, hidden: l.hidden })),
+        splits: lines.map((l) => ({ category_id: l.category_id, amount: sign * (l.value || 0), memo: l.memo, hidden: l.hidden, tags: l.tags })), tags: whole,
       });
       close();
       toast('Split saved.');
+      loadTags(true);
       onSaved && onSaved(u);
     } catch (e) { fail(e); }
   }
@@ -1265,18 +1291,18 @@ function splitModal(t, onSaved) {
     rowsBox,
     h('button', { class: 'link', onclick: () => {
       const left = total - lines.reduce((s, l) => s + (l.value || 0), 0);
-      lines.push({ category_id: null, value: left > 0 ? left : null, memo: '' });
+      lines.push({ category_id: null, value: left > 0 ? left : null, memo: '', hidden: false, tags: [] });
       paintRows();
     } }, '+ Add line'),
-    status,
+    status, wholeBox,
     h('p', { class: 'muted small' }, 'Paid for someone else? Put their share in ', h('b', {}, 'Reimbursable'),
       '. When they pay you back (on Venmo, say), categorize that payment as Reimbursable too, and it nets to zero. The dashboard shows what you’re still owed.'),
-    h('p', { class: 'muted small', style: 'margin-bottom:0' }, 'The eye on a line hides just that part: it still balances the split, but it doesn’t count in spending, budgets, buckets or reports.'));
+    h('p', { class: 'muted small', style: 'margin-bottom:0' }, 'The tag on a line tags just that part, so only its amount counts for the tag. The eye hides just that part: it still balances the split, but it doesn’t count in spending, budgets, buckets or reports.'));
   const close = modal('Split transaction', body, [
     t.splits.length > 0 && h('button', { class: 'danger left', onclick: async () => {
-      try { const u = await api('PUT', `/api/transactions/${t.id}/splits`, { splits: [] }); close(); toast('Split removed.'); onSaved && onSaved(u); } catch (e) { fail(e); }
+      try { const u = await api('PUT', `/api/transactions/${t.id}/splits`, { splits: [] }); close(); toast(t.splits.some((s) => (s.tags || []).length) ? 'Split removed, along with the tags on its lines.' : 'Split removed.'); onSaved && onSaved(u); } catch (e) { fail(e); }
     } }, 'Remove split'),
-    btn('Cancel', () => close()), saveBtn]);
+    btn('Cancel', () => close()), saveBtn], { wide: true });
 }
 
 function ruleAmountText(r) {

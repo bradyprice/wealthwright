@@ -159,7 +159,7 @@ def build(path):
     add("visa", ago(5), "Everything Depot", 6420, "Shopping", "EVERYTHING DEPOT REFUND")
     add("travelcard", ago(16), "Seaglass Inn", -31240, "Reimbursable", notes="Work conference; waiting on the expense report")
     big = add("visa", ago(8), "Everything Depot", -18640, None, notes="Groceries, plus a birthday present")
-    store.set_splits(c, big, [{"category_id": cat["Groceries"], "amount": -11240}, {"category_id": cat["Gifts"], "amount": -7400}])
+    store.set_splits(c, big, [{"category_id": cat["Groceries"], "amount": -11240}, {"category_id": cat["Gifts"], "amount": -7400, "tags": ["Birthday"]}])
 
     # For the Recurring and Review pages: charges that come once a year, a price rise, a new subscription and a big one-off.
     for payee, cents, days, category in (("Bright Owl Plus membership", -13900, 341, "Subscriptions"),
@@ -185,7 +185,6 @@ def build(path):
     tag("payee IN ('Skylark Airlines', 'Seaglass Inn', 'Coastline Car Rental') AND substr(date, 6, 2) = '07' AND category_id = ?",
         "Summer trip", cat["Travel"])
     tag("payee = 'Paper Crane Gifts' AND substr(date, 6, 2) = '12'", "Christmas")
-    tag("payee = 'Everything Depot' AND notes LIKE '%birthday%'", "Birthday")
     tag("payee = 'Rosewood Nursery' OR (payee = 'Hammer & Hue Hardware' AND amount = -118450)", "Deck project")
 
     # The Visa is paid in full: on the 24th, what its statement (closing on the 17th) came to.

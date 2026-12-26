@@ -721,9 +721,8 @@ def period_report(conn, start, end):
     months = max(1, round(span / 30.44))
 
     tags = []
-    for g in conn.execute("""SELECT g.name, COUNT(DISTINCT l.transaction_id) AS n, SUM(l.amount) AS amount
-                               FROM lines l JOIN transaction_tags tt ON tt.transaction_id = l.transaction_id
-                               JOIN tags g ON g.id = tt.tag_id
+    for g in conn.execute(f"""SELECT g.name, COUNT(DISTINCT l.transaction_id) AS n, SUM(l.amount) AS amount
+                               FROM lines l JOIN tags g ON g.id IN {store.line_tags('l.transaction_id', 'l.split_id')}
                               WHERE l.date BETWEEN ? AND ? GROUP BY g.id ORDER BY SUM(l.amount)""", (start, end)):
         tags.append(dict(g))
     giving_id = store.Categorizer(conn).named("giving")
@@ -799,8 +798,8 @@ def spending_history(conn, today=None, f=None):
         where.append(f"l.account_id {'NOT ' if f.get('accts_out') else ''}IN ({','.join('?' * len(f['accts']))})")
         args += f["accts"]
     if f.get("tags"):
-        where.append(f"""{'NOT ' if f.get('tags_out') else ''}EXISTS (SELECT 1 FROM transaction_tags tt WHERE tt.transaction_id = l.transaction_id
-                          AND tt.tag_id IN ({','.join('?' * len(f['tags']))}))""")
+        where.append(f"""{'NOT ' if f.get('tags_out') else ''}EXISTS (SELECT 1 FROM tags g WHERE g.id IN ({','.join('?' * len(f['tags']))})
+                          AND g.id IN {store.line_tags('l.transaction_id', 'l.split_id')})""")
         args += f["tags"]
     spent, income = defaultdict(int), defaultdict(int)
     for l in conn.execute(f"""SELECT substr(l.date, 1, 7) AS m, l.category_id, SUM(l.amount) AS amount FROM lines l

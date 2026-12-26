@@ -68,7 +68,9 @@ function tagEditor(initial = []) {
     input.focus();
   }
   function paint() {
+    const typing = document.activeElement === input;
     box.replaceChildren(...tags.map((t) => tagChip(t, () => { tags.splice(tags.indexOf(t), 1); paint(); })), input);
+    if (typing) input.focus();  // redrawing takes it off the page for a moment
     input.placeholder = tags.length ? 'Add another' : 'Type a tag and press Enter';
     const q = input.value.trim().toLowerCase();
     sugs.replaceChildren(...(state.tagList || []).map((t) => t.name).filter((n) => !has(n) && (!q || n.toLowerCase().includes(q))).slice(0, 8)
@@ -85,6 +87,14 @@ function tagEditor(initial = []) {
   loadTags().then(paint);
   paint();
   return { el: h('div', {}, box, sugs), get: () => { if (input.value.trim()) add(input.value); return [...tags]; } };
+}
+
+/** The tags on a split's lines, as [name, cents]: how much of the transaction each covers. A tag the whole transaction
+ *  has too is left out, since that already covers it. */
+function partTags(t) {
+  const whole = new Set((t.tags || []).map((g) => g.toLowerCase())), by = new Map();
+  for (const s of t.splits || []) for (const g of s.tags || []) if (!whole.has(g.toLowerCase())) by.set(g, (by.get(g) || 0) + s.amount);
+  return [...by];
 }
 
 /** The tag filter on Transactions: every tag in use, one click to show only it. */

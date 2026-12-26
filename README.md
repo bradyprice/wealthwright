@@ -101,6 +101,7 @@ The sidebar is grouped by when you'd use each page: **Every week** (Dashboard, I
 Tags are labels that cut across categories: a trip, a project, Tax-deductible, HSA. A transaction can have several.
 
 - Add them in a transaction's details (⋯), or select several and use **Add tag** at the bottom.
+- To tag only part of a transaction, split it (✂) and click the tag on that line. Only that line's amount counts for the tag, everywhere: the list's totals, Reports, For taxes and the CSV. The list shows how much it covers, like **HSA · $30.00**. A tag on the whole transaction covers every line.
 - A rule can add a tag too: "ROSEWOOD NURSERY → Home & Garden, tag Deck project".
 - Click a tag, or one of the tag buttons above the list, to see only those. **Save as CSV** saves whatever the filters show, tags and notes included.
 

@@ -403,7 +403,7 @@ def delete_transaction(conn, q, body, tid):
 
 @route("PUT", r"/api/transactions/(\d+)/splits")
 def splits(conn, q, body, tid):
-    return store.set_splits(conn, int(tid), body.get("splits") or [])
+    return store.set_splits(conn, int(tid), body.get("splits") or [], body.get("tags"))
 
 
 # returns: purchases paired with a later credit

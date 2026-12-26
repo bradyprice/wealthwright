@@ -1,5 +1,10 @@
 # What's new
 
+## 0.10.13
+
+- **Tag just part of a transaction.** Split it (✂), then click the tag on the line you want. Only that line's amount counts for the tag, in the list's totals, Reports, For taxes and the CSV. The list shows how much it covers, like **HSA · $30.00**. A tag on the whole transaction still covers every line.
+- The split window is wider.
+
 ## 0.10.12
 
 - **A roomier transaction window.** The window behind a transaction's three dots is wider, and Delete, Make a rule, Split, Repeats and Put into a bucket each have an icon.

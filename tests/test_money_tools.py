@@ -618,6 +618,48 @@ hn = {m["month"]: m["spent"] for m in insights.spending_history(sp, day, F(tags=
 check("slice: all but a tag", hn.get("2026-11", 0) == total["2026-11"] - 900000, hn)
 check("slice: the tag list has ids", all("id" in t for t in store.tag_list(sp)))
 
+# ---- a tag on part of a split transaction counts only that part
+pt = sp.execute("""INSERT INTO transactions(account_id, date, original_date, payee, original_description, amount)
+                    VALUES (?,?,?,?,?,?)""", (sa, "2026-10-10", "2026-10-10", "PART STORE", "PART STORE", -10000)).lastrowid
+other = sp.execute("""INSERT INTO transactions(account_id, date, original_date, payee, original_description, amount, category_id)
+                       VALUES (?,?,?,?,?,?,?)""", (sa, "2026-10-11", "2026-10-11", "PHARMACY", "PHARMACY", -500, spc["Groceries"])).lastrowid
+store.set_tags(sp, other, ["PartHSA"])
+halves = lambda **k: [{"category_id": spc["Groceries"], "amount": -7000}, dict({"category_id": spc["Gifts"], "amount": -3000}, **k)]
+got = store.set_splits(sp, pt, halves(tags=["PartHSA", "parthsa", "Other"]))
+check("part tag: on its line only", got["tags"] == [] and [s["tags"] for s in got["splits"]] == [[], ["Other", "PartHSA"]], got["splits"])
+ptx = store.transactions(sp, {"tag": "parthsa"})
+check("part tag: the filter finds it", {t["id"] for t in ptx["transactions"]} == {pt, other})
+check("part tag: only that part adds up", ptx["totals"]["outflow"] == -3500 and ptx["totals"]["count"] == 2, ptx["totals"])
+ptag = next(t for t in store.tag_list(sp) if t["name"] == "PartHSA")
+check("part tag: counted as a transaction with the tag", ptag["count"] == 2, ptag)
+prep = insights.period_report(sp, "2026-10-01", "2026-10-31")
+check("part tag: Reports counts only that part", next(g for g in prep["tags"] if g["name"] == "PartHSA")["amount"] == -3500, prep["tags"])
+check("part tag: and so does For taxes", next(t for t in prep["tax"] if t.get("tag") == "PartHSA")["amount"] == 3500, prep["tax"])
+hist = lambda **k: {m["month"]: m["spent"] for m in insights.spending_history(sp, day, F(tags=[ptag["id"]], **k))["months"]}.get("2026-10")
+whole = {m["month"]: m["spent"] for m in insights.spending_history(sp, day)["months"]}["2026-10"]
+check("part tag: Spending over time, only it and all but it", (hist(), hist(tags_out="1")) == (3500, whole - 3500), (hist(), whole))
+check("part tag: search finds it", pt in {t["id"] for t in store.transactions(sp, {"q": "parthsa"})["transactions"]})
+check("part tag: with the other part's category, it isn't there",
+      pt not in {t["id"] for t in store.transactions(sp, {"tag": "PartHSA", "category_id": str(spc["Groceries"])})["transactions"]}
+      and pt in {t["id"] for t in store.transactions(sp, {"tag": "PartHSA", "category_id": str(spc["Gifts"])})["transactions"]})
+two = store.transactions(sp, {"tag": "PartHSA,Other"})
+check("part tag: two tags on one line", [t["id"] for t in two["transactions"]] == [pt] and two["totals"]["outflow"] == -3000, two["totals"])
+rowsx = [r for r in store.export_csv(sp, {"tag": "PartHSA"}).splitlines() if "PART STORE" in r]
+check("part tag: the CSV has only that line", len(rowsx) == 1 and "-30.00" in rowsx[0], rowsx)
+rowsx = [r for r in store.export_csv(sp, {"q": "PART STORE"}).splitlines() if "PART STORE" in r]
+check("part tag: unfiltered, each line shows its own tags", len(rowsx) == 2 and sum("PartHSA" in r for r in rowsx) == 1, rowsx)
+store.set_splits(sp, pt, halves(tags=["PartHSA"]), tags=["PartHSA"])
+check("part tag: on the whole and a line, it's counted once", store.transactions(sp, {"tag": "PartHSA"})["totals"]["outflow"] == -10500
+      and next(g for g in insights.period_report(sp, "2026-10-01", "2026-10-31")["tags"] if g["name"] == "PartHSA")["amount"] == -10500)
+store.set_splits(sp, pt, halves(tags=["PartHSA"], hidden=True), tags=[])
+check("part tag: a hidden line doesn't count", store.transactions(sp, {"tag": "PartHSA"})["totals"]["outflow"] == -500)
+check("part tag: Remove tag takes it off the part too", store.bulk_update(sp, [pt], {"remove_tag": "PartHSA"}) == 1
+      and store.get_transaction(sp, pt)["splits"][1]["tags"] == [])
+store.set_splits(sp, pt, halves(tags=["Lonely"]))
+store.set_splits(sp, pt, [])
+check("part tag: gone with the split", not any(t["name"] == "Lonely" for t in store.tag_list(sp))
+      and not sp.execute("SELECT COUNT(*) FROM split_tags").fetchone()[0])
+
 # ---- an older database gets rules.tag
 old_db = tmp / "old.db"
 store.init(str(old_db))

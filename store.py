@@ -221,6 +221,13 @@ CREATE TABLE IF NOT EXISTS transaction_tags (
   PRIMARY KEY (transaction_id, tag_id)
 );
 CREATE INDEX IF NOT EXISTS ix_txn_tags_tag ON transaction_tags(tag_id);
+-- A tag on one line of a split, so only that part of the transaction counts for it.
+CREATE TABLE IF NOT EXISTS split_tags (
+  split_id INTEGER NOT NULL REFERENCES splits(id) ON DELETE CASCADE,
+  tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  PRIMARY KEY (split_id, tag_id)
+);
+CREATE INDEX IF NOT EXISTS ix_split_tags_tag ON split_tags(tag_id);
 -- What you said about a recurring charge (see insights.py): 'not' = not recurring; 'yes' = keep tracking it,
 -- with `cadence` when you said how often it repeats yourself. key = account id : payee words : in/out.
 CREATE TABLE IF NOT EXISTS recurring_shares (
@@ -271,11 +278,11 @@ CREATE TABLE IF NOT EXISTS card_cycles (
 -- One row per categorised piece of money that counts in reports: a split line, or the whole
 -- transaction when it isn't split. Hidden transactions are left out.
 CREATE VIEW IF NOT EXISTS lines AS
-  SELECT t.id AS transaction_id, t.account_id, t.date, s.category_id, s.amount
+  SELECT t.id AS transaction_id, t.account_id, t.date, s.category_id, s.amount, s.id AS split_id
     FROM transactions t JOIN splits s ON s.transaction_id = t.id
    WHERE t.hidden = 0 AND s.hidden = 0
   UNION ALL
-  SELECT t.id, t.account_id, t.date, t.category_id, t.amount
+  SELECT t.id, t.account_id, t.date, t.category_id, t.amount, NULL
     FROM transactions t
    WHERE t.hidden = 0 AND NOT EXISTS (SELECT 1 FROM splits s WHERE s.transaction_id = t.id);
 """
@@ -1239,12 +1246,23 @@ def _tag_id(conn, name):
 
 
 def _tidy_tags(conn):
-    conn.execute("DELETE FROM tags WHERE NOT EXISTS (SELECT 1 FROM transaction_tags tt WHERE tt.tag_id = tags.id)")
+    conn.execute("""DELETE FROM tags WHERE NOT EXISTS (SELECT 1 FROM transaction_tags tt WHERE tt.tag_id = tags.id)
+                                    AND NOT EXISTS (SELECT 1 FROM split_tags st WHERE st.tag_id = tags.id)""")
+
+
+def line_tags(txn, split):
+    """SQL for the tag ids on one line: the whole transaction's, and its own when it's part of a split. Everything that
+    adds up a tag goes through this, so a tag on part of a transaction counts only that part (and never twice)."""
+    return (f"(SELECT tt.tag_id FROM transaction_tags tt WHERE tt.transaction_id = {txn} "
+            f"UNION SELECT st.tag_id FROM split_tags st WHERE st.split_id = {split})")
 
 
 def tag_list(conn):
-    """Every tag in use, most used first."""
-    return rows(conn.execute("""SELECT g.id, g.name, COUNT(*) AS count FROM tags g JOIN transaction_tags tt ON tt.tag_id = g.id
+    """Every tag in use, most used first. count: transactions with it, on all or part."""
+    return rows(conn.execute("""SELECT g.id, g.name, COUNT(*) AS count FROM tags g
+                                 JOIN (SELECT transaction_id, tag_id FROM transaction_tags UNION
+                                       SELECT s.transaction_id, st.tag_id FROM split_tags st JOIN splits s ON s.id = st.split_id) tt
+                                   ON tt.tag_id = g.id
                                 GROUP BY g.id ORDER BY COUNT(*) DESC, g.name COLLATE NOCASE"""))
 
 
@@ -1264,6 +1282,8 @@ def add_tags(conn, ids, names, remove=False):
         for i in ids:
             if remove:
                 n = conn.execute("DELETE FROM transaction_tags WHERE transaction_id=? AND tag_id=?", (int(i), tid)).rowcount
+                n += conn.execute("""DELETE FROM split_tags WHERE tag_id=?
+                                      AND split_id IN (SELECT id FROM splits WHERE transaction_id=?)""", (tid, int(i))).rowcount
             else:
                 n = conn.execute("INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id) VALUES (?,?)", (int(i), tid)).rowcount
             if n:
@@ -1298,9 +1318,14 @@ def _txn_filters(conn, q):
         where.append("t.import_id = ?"); params.append(int(q["import_id"]))
     if q.get("hidden") in ("0", "1"):
         where.append("t.hidden = ?"); params.append(int(q["hidden"]))
-    for tag in _id_list(q.get("tag")):  # several tags: transactions with all of them
-        where.append("""EXISTS (SELECT 1 FROM transaction_tags tt JOIN tags g ON g.id = tt.tag_id
-                                WHERE tt.transaction_id = t.id AND g.name = ? COLLATE NOCASE)"""); params.append(tag)
+    tags = _id_list(q.get("tag"))
+    if tags:  # several: all of them, on the whole transaction or on one line of its split
+        def tagged(txn, split):
+            return " AND ".join([f"(SELECT id FROM tags WHERE name = ? COLLATE NOCASE) IN {line_tags(txn, split)}"] * len(tags))
+        where.append(f"""(({tagged('t.id', 'NULL')})
+                         OR EXISTS (SELECT 1 FROM splits s WHERE s.transaction_id = t.id AND {tagged('t.id', 's.id')}))""")
+        params += tags * 2
+        line_where.append(tagged("l.transaction_id", "l.split_id")); line_params += tags
     tree = None
     for key, keep in (("category_id", True), ("category_not", False)):
         picked = _id_list(q.get(key))
@@ -1331,13 +1356,18 @@ def _txn_filters(conn, q):
         params += p_t + p_s
         m_l, p_l = match("l.category_id")
         line_where.append(m_l if keep else f"NOT {m_l}"); line_params += p_l
+    if tags and len(line_where) > 1:  # the tag and the category have to be on the same part
+        where.append(f"(t.hidden = 1 OR EXISTS (SELECT 1 FROM lines l WHERE l.transaction_id = t.id AND {' AND '.join(line_where)}))")
+        params += line_params
     text = (q.get("q") or "").strip()
     if text:
         cents = importers.parse_amount(text)
         clause = """(t.payee LIKE ? OR t.original_description LIKE ? OR t.notes LIKE ?
                     OR EXISTS (SELECT 1 FROM transaction_tags tt JOIN tags g ON g.id = tt.tag_id
-                               WHERE tt.transaction_id = t.id AND g.name LIKE ?)"""
-        params += [f"%{text}%"] * 4
+                               WHERE tt.transaction_id = t.id AND g.name LIKE ?)
+                    OR EXISTS (SELECT 1 FROM splits s JOIN split_tags st ON st.split_id = s.id JOIN tags g ON g.id = st.tag_id
+                               WHERE s.transaction_id = t.id AND g.name LIKE ?)"""
+        params += [f"%{text}%"] * 5
         if cents is not None and re.fullmatch(r"[-$\d.,\s]+", text):
             clause += " OR abs(t.amount) = ?"; params.append(abs(cents))
         where.append(clause + ")")
@@ -1348,9 +1378,13 @@ def _attach(conn, txns):
     if not txns:
         return txns
     ids = [t["id"] for t in txns]
+    part = defaultdict(list)
+    for g in conn.execute(f"""SELECT st.split_id, g.name FROM split_tags st JOIN tags g ON g.id = st.tag_id JOIN splits s ON s.id = st.split_id
+                               WHERE s.transaction_id IN ({','.join('?' * len(ids))}) ORDER BY g.name COLLATE NOCASE""", ids):
+        part[g["split_id"]].append(g["name"])
     splits = defaultdict(list)
     for s in conn.execute(f"SELECT * FROM splits WHERE transaction_id IN ({','.join('?' * len(ids))}) ORDER BY id", ids):
-        splits[s["transaction_id"]].append(dict(s))
+        splits[s["transaction_id"]].append(dict(s, tags=part.get(s["id"], [])))
     tags = defaultdict(list)
     for g in conn.execute(f"""SELECT tt.transaction_id, g.name FROM transaction_tags tt JOIN tags g ON g.id = tt.tag_id
                                WHERE tt.transaction_id IN ({','.join('?' * len(ids))}) ORDER BY g.name COLLATE NOCASE""", ids):
@@ -1443,7 +1477,8 @@ def update_transaction(conn, txn_id, data):
     return get_transaction(conn, txn_id)
 
 
-def set_splits(conn, txn_id, splits):
+def set_splits(conn, txn_id, splits, tags=None):
+    """Replace a transaction's split. Each line can have its own `tags`; `tags` here replaces the whole transaction's."""
     t = get_transaction(conn, txn_id)
     conn.execute("DELETE FROM splits WHERE transaction_id=?", (txn_id,))
     if splits:
@@ -1453,10 +1488,15 @@ def set_splits(conn, txn_id, splits):
         if total != t["amount"]:
             raise UserError(f"The lines add up to {total / 100:,.2f} but the transaction is {t['amount'] / 100:,.2f}.")
         for s in splits:
-            conn.execute("INSERT INTO splits(transaction_id, category_id, amount, memo, hidden) VALUES (?,?,?,?,?)",
-                         (txn_id, s.get("category_id") or None, int(s["amount"]), (s.get("memo") or "").strip() or None,
-                          int(bool(s.get("hidden")))))
+            sid = conn.execute("INSERT INTO splits(transaction_id, category_id, amount, memo, hidden) VALUES (?,?,?,?,?)",
+                               (txn_id, s.get("category_id") or None, int(s["amount"]), (s.get("memo") or "").strip() or None,
+                                int(bool(s.get("hidden"))))).lastrowid
+            for name in filter(None, map(_tag_name, s.get("tags") or [])):
+                conn.execute("INSERT OR IGNORE INTO split_tags(split_id, tag_id) VALUES (?,?)", (sid, _tag_id(conn, name)))
         conn.execute("UPDATE transactions SET category_id=NULL WHERE id=?", (txn_id,))
+    if tags is not None:
+        set_tags(conn, txn_id, tags)
+    _tidy_tags(conn)
     conn.commit()
     return get_transaction(conn, txn_id)
 
@@ -2268,8 +2308,11 @@ def trends(conn, months=12):
 
 
 def export_csv(conn, q=None):
-    """Every transaction as CSV, one row per split line; with q, only what the Transactions page's filters pick."""
+    """Every transaction as CSV, one row per split line; with q, only what the Transactions page's filters pick (with a
+    tag, only the lines that have it)."""
     where, params, _, _ = _txn_filters(conn, q or {})
+    for tag in _id_list((q or {}).get("tag")):
+        where.append(f"(SELECT id FROM tags WHERE name = ? COLLATE NOCASE) IN {line_tags('t.id', 's.id')}"); params.append(tag)
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["date", "bank_date", "account", "payee", "bank_description", "category", "parent_category",
@@ -2279,8 +2322,7 @@ def export_csv(conn, q=None):
                p.name AS parent, COALESCE(s.amount, t.amount) AS amount,
                CASE WHEN s.id IS NULL THEN '' ELSE 'yes' END AS split, MAX(t.hidden, COALESCE(s.hidden, 0)) AS hidden,
                COALESCE(s.memo, t.notes) AS notes,
-               (SELECT group_concat(g.name, ', ') FROM transaction_tags tt JOIN tags g ON g.id = tt.tag_id
-                 WHERE tt.transaction_id = t.id) AS tags
+               (SELECT group_concat(g.name, ', ') FROM tags g WHERE g.id IN {line_tags('t.id', 's.id')}) AS tags
           FROM transactions t JOIN accounts a ON a.id = t.account_id
           LEFT JOIN splits s ON s.transaction_id = t.id
           LEFT JOIN categories c ON c.id = COALESCE(s.category_id, CASE WHEN s.id IS NULL THEN t.category_id END)
