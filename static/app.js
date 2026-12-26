@@ -99,7 +99,24 @@ function shortDate(d) { const [y, m, dd] = d.split('-').map(Number); return `${m
 function daysSince(d) { return Math.round((new Date(state.today) - new Date(d)) / 86400000); }
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 const field = (label, input, cls = '') => h('label', { class: 'field ' + cls }, label, input);
-const btn = (label, onclick, cls = '') => h('button', { class: cls, onclick }, label);
+/** A button. While what it started is still going, it shows a spinner (after a moment, so quick things don't flicker)
+ *  and more clicks do nothing. */
+function btn(label, onclick, cls = '') {
+  const el = h('button', { class: cls, onclick: async (e) => {
+    if (el.busy) return;
+    const going = onclick(e);
+    if (!going || typeof going.then !== 'function') return;
+    el.busy = true;
+    const show = setTimeout(() => { el.classList.add('busy'); el.setAttribute('aria-busy', 'true'); }, 200);
+    try { await going; } finally {
+      clearTimeout(show);
+      el.busy = false;
+      el.classList.remove('busy');
+      el.removeAttribute('aria-busy');
+    }
+  } }, label);
+  return el;
+}
 const catById = (id) => state.categories.find((c) => c.id === Number(id));
 const acctById = (id) => state.accounts.find((a) => a.id === Number(id));
 const isLiability = (type) => ['credit_card', 'loan', 'mortgage'].includes(type);
@@ -1183,7 +1200,9 @@ function txModal(t, onDone) {
         : 'These cover the whole transaction. To tag only part of it, use Split…')),
     h('label', { class: 'check full' }, hidden, 'Hide from spending, budgets and reports'),
     !isNew && h('p', { class: 'muted small full', style: 'margin:0' },
-      `From the bank: “${t.original_description || t.payee}” on ${t.original_date}` + (t.account_name ? ` · ${t.account_name}` : '')));
+      `From the bank: “${t.original_description || t.payee}” on ${t.original_date}` + (t.account_name ? ` · ${t.account_name}` : '')),
+    // Saving the rule may change this transaction, so what's in this window would be out of date.
+    !isNew && rulesFor(t, () => { close(); onDone && onDone(); }));
 
   async function save() {
     const cents = toCents(amt.value);
@@ -1314,6 +1333,30 @@ function ruleAmountText(r) {
   return `${money(lo)} to ${money(hi)}`;
 }
 
+/** What a rule does, in a few words: "Groceries · rename to “Costco” · tag HSA". */
+function ruleDoes(r) {
+  return [r.uncategorize ? 'leave uncategorized' : r.category_id ? catLabel(catById(r.category_id)) : null, r.rename_to && `rename to “${r.rename_to}”`,
+    r.tag && `tag ${r.tag}`, r.hide && 'hide'].filter(Boolean).join(' · ');
+}
+
+/** The rules that match a transaction, each with a way in to edit it: the one that's used, then any it wins over. */
+function rulesFor(t, onSaved) {
+  const box = h('div', { class: 'field full' }, h('span', { class: 'small muted' }, 'Rule'), h('span', { class: 'small muted' }, 'Looking…'));
+  api('GET', `/api/transactions/${t.id}/rules`).then(({ rules }) => {
+    const line = (r) => h('div', { class: 'small' }, `“${r.match_text.length > 60 ? r.match_text.slice(0, 60) + '…' : r.match_text}” → ${ruleDoes(r)}`,
+      r.account_name ? h('span', { class: 'muted' }, ` · only ${r.account_name}`) : null,
+      ruleAmountText(r) ? h('span', { class: 'muted' }, ` · ${ruleAmountText(r)}`) : null,
+      ' · ', btn('Edit rule', () => ruleModal(r, onSaved), 'link'));
+    const [used, ...rest] = rules;
+    const other = used && !t.splits.length && (used.uncategorize ? t.category_id : used.category_id && used.category_id !== t.category_id);
+    box.replaceChildren(...[h('span', { class: 'small muted' }, 'Rule'),
+      used ? line(used) : h('span', { class: 'small muted' }, 'No rule matches this one.'),
+      other ? h('div', { class: 'small muted' }, 'This one’s category isn’t the rule’s. It was set another way, or before the rule.') : null,
+      rest.length ? h('details', { class: 'small' }, h('summary', { class: 'muted' }, `${rest.length} more ${rest.length === 1 ? 'rule matches' : 'rules match'}, but the one above wins`), rest.map(line)) : null].filter(Boolean));
+  }).catch(() => box.remove());
+  return box;
+}
+
 function ruleModal(rule = {}, onDone) {
   const text = h('input', { value: rule.match_text || '', placeholder: 'e.g. walmart, wal-mart, wm supercenter' });
   const cat = categorySelect(rule.category_id, null, { blank: 'Don’t change the category' });
@@ -1438,7 +1481,7 @@ async function renderChecklist() {
     }
     // A bucket: what to move out of it, and a way to put money in (or take some out) once, like a bonus.
     const bucket = it.auto && it.auto.startsWith('bucket:') ? Number(it.auto.slice(7)) : null;
-    const once = bucket ? [' · ', Object.assign(btn('Put money in once…', () => bucketExtraModal({ category_id: bucket }), 'link'),
+    const once = bucket ? [' · ', btn('Change this month’s amount…', () => putInModal(thisMonth(), bucket), 'link'), ' · ', Object.assign(btn('Put money in once…', () => bucketExtraModal({ category_id: bucket }), 'link'),
       { title: 'A one-off amount on top of the monthly one, like a bonus or a gift' })] : null;
     if (bucket && x.owed) {
       return h('div', { class: 'ck-hint todo' }, 'Move ', h('b', {}, money(x.owed)), ` to checking (spent since ${shortDate(x.since)}) · `, h('a', { href: '#/budget' }, 'Budget'), once);
@@ -1708,15 +1751,18 @@ function fundsCard(funds, month) {
   const owedCell = (r) => {
     const f = r.fund;
     if (f.owed == null) return h('td', { class: 'num muted' }, '—');
+    if (f.owed < 0) return h('td', { class: 'num muted', title: `You’ve moved ${money(-f.owed)} more than you’ve spent from it. It comes off what there is to move next.` }, `${money(-f.owed)} ahead`);
     if (!f.owed) return h('td', { class: 'num muted', title: `Nothing spent from it since ${shortDate(f.drained)}` }, '$0');
     return h('td', { class: 'num', style: 'white-space:nowrap' },
       h('a', { href: `#/transactions?category_id=${r.category_id}&start=${f.drained}&end=${state.today}`,
-        title: `Spent from ${r.name} since you last moved money out (${shortDate(f.drained)})` }, h('b', {}, money(f.owed))),
-      ' ', btn('Moved', () => movedModal(r), 'link'));
+        title: `Spent from ${r.name} since you last moved money out (${shortDate(f.drained)})${!f.carry ? '' : f.carry > 0 ? `, plus ${money(f.carry)} from before that it didn’t cover` : `, less ${money(-f.carry)} moved ahead`}` }, h('b', {}, money(f.owed))),
+      ' ', btn('Moved…', () => movedModal(r), 'link'));
   };
   return h('div', { class: 'card', style: 'margin-bottom:14px' },
     h('div', { style: 'display:flex; align-items:baseline; gap:10px' }, h('b', {}, 'Savings buckets'),
       h('span', { class: 'muted small', style: 'flex:1' }, `${monthLabel(month)}: what goes in counts toward the budget; what's spent from a bucket comes off its balance instead of counting as over budget. “To move” is what you've spent from it since you last moved money from savings to checking.`),
+      now ? btn('Match my bank…', () => bucketBalancesModal()) : null,
+      btn('Change amounts…', () => putInModal(month)),
       btn('Put money in once…', () => bucketExtraModal({ date: now ? state.today : `${month}-01` }))),
     h('table', { class: 'small', style: 'margin-top:6px' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Bucket'), h('th', { class: 'num' }, 'Start of month'), h('th', { class: 'num' }, 'Put in'),
@@ -1725,15 +1771,23 @@ function fundsCard(funds, month) {
         h('td', {}, r.name),
         cell(r.fund.start, 'muted'),
         h('td', { class: 'num', style: 'white-space:nowrap' },
-          h('span', { class: 'pos', title: r.fund.extra ? `${money(r.fund.monthly)} a month, ${r.fund.extra > 0 ? 'plus' : 'less'} ${money(Math.abs(r.fund.extra))} once` : '' },
-            money(r.fund.added, true), r.fund.extra ? '*' : ''),
+          Object.assign(btn([money(r.fund.added, true), r.fund.extra || r.fund.put !== r.fund.monthly ? '*' : ''], () => putInModal(month, r.category_id), 'link pos'),
+            { title: `${r.fund.put !== r.fund.monthly ? `${money(r.fund.put)} instead of the usual ${money(r.fund.monthly)}` : `${money(r.fund.monthly)} a month`}${
+              r.fund.extra ? `, ${r.fund.extra > 0 ? 'plus' : 'less'} ${money(Math.abs(r.fund.extra))} once` : ''}. Click to change what went in.` }),
           ' ', Object.assign(btn('+', () => bucketExtraModal({ category_id: r.category_id, date: now ? state.today : `${month}-01` }), 'link'),
             { title: `Put money into ${r.name} once, or take some out` })),
         h('td', { class: 'num' }, h('a', { href: `#/transactions?month=${month}&category_id=${r.category_id}` }, money(r.fund.spent, true))),
         r.fund.end == null ? h('td', { class: 'num' }, h('a', { href: 'javascript:void 0', onclick: () => budgetTypeModal(r) }, 'set balance'))
           : h('td', { class: 'num ' + (r.fund.end < 0 ? 'neg' : ''),
-            title: now && r.fund.owed ? `Until you move the ${money(r.fund.owed)}, your bank shows about ${money(r.fund.end + r.fund.owed)}` : '' }, money(r.fund.end, true)),
+            title: now && r.fund.owed > 0 ? `Until you move the ${money(r.fund.owed)}, your bank shows about ${money(r.fund.end + r.fund.owed)}` : '' },
+          now ? Object.assign(btn(money(r.fund.end, true), () => bucketBalancesModal(r.category_id), 'link' + (r.fund.end < 0 ? ' neg' : '')),
+            { title: `${money(r.fund.end)} available${r.fund.owed > 0 ? `; until you move the ${money(r.fund.owed)}, your bank shows about ${money(r.fund.end + r.fund.owed)}` : ''}. Click if your bank says something else.` })
+            : money(r.fund.end, true)),
         owedCell(r))))),
+    funds.some((r) => r.fund.put !== r.fund.monthly) ? h('div', { class: 'small', style: 'margin:6px 0 0' },
+      h('span', { class: 'muted' }, '* Not the usual amount this month: '),
+      funds.filter((r) => r.fund.put !== r.fund.monthly).map((r) => h('span', { style: 'margin-right:12px; white-space:nowrap' },
+        `${r.name} ${money(r.fund.put)} `, h('span', { class: 'muted' }, `instead of ${money(r.fund.monthly)}`)))) : null,
     funds.some((r) => r.fund.extras.length) ? h('div', { class: 'small', style: 'margin:6px 0 0' },
       h('span', { class: 'muted' }, '* Put in or taken out once this month: '),
       funds.flatMap((r) => r.fund.extras.map((x) => h('span', { style: 'margin-right:12px; white-space:nowrap' },
@@ -1743,8 +1797,8 @@ function fundsCard(funds, month) {
           if (!confirm(`Remove ${money(Math.abs(x.amount))} ${x.amount > 0 ? 'put into' : 'taken out of'} ${r.name}?`)) return;
           try { await api('DELETE', `/api/fund-extras/${x.id}`); toast('Removed.'); render(); } catch (e) { fail(e); }
         }, 'link'))))) : null,
-    funds.some((r) => r.fund.owed) ? h('p', { class: 'muted small', style: 'margin:6px 0 0' },
-      `Total to move: ${money(funds.reduce((s, r) => s + (r.fund.owed || 0), 0))}. After the transfer, click Moved so the next amount starts from that day.`) : null);
+    funds.some((r) => r.fund.owed > 0) ? h('p', { class: 'muted small', style: 'margin:6px 0 0' },
+      `Total to move: ${money(funds.reduce((s, r) => s + Math.max(0, r.fund.owed || 0), 0))}. After the transfer, click Moved and enter what you moved; any difference carries over.`) : null);
 }
 
 /** Put money into a savings bucket once (a bonus, a gift), or take some out without buying anything. It counts in
@@ -1782,19 +1836,118 @@ function bucketExtraModal(pre = {}) {
   amount.focus();
 }
 
-/** Record that money was moved out of a bucket to cover its purchases. The balance doesn't change: they're already taken off. */
+/** Type what the bank shows in each bucket today; only the ones that differ are changed. */
+async function bucketBalancesModal(focus) {
+  let funds;
+  try { funds = (await api('GET', '/api/budget?month=' + thisMonth())).rows.filter((r) => r.fund); } catch (e) { return fail(e); }
+  const rows = funds.map((r) => {
+    const expect = r.fund.end == null ? null : r.fund.end + (r.fund.owed || 0);
+    const x = { r, expect, off: h('td', { class: 'num muted' }),
+      input: h('input', { class: 'cell money', inputmode: 'decimal', value: expect == null ? '' : dollars(expect), placeholder: '0.00', 'aria-label': `${r.name} at the bank`, oninput: () => paint(x) }) };
+    return x;
+  });
+  function paint(x) {
+    const v = toCents(x.input.value), d = v == null || x.expect == null ? 0 : v - x.expect;
+    x.off.textContent = d ? `${d > 0 ? '+' : '−'}${money(Math.abs(d))}` : '';
+  }
+  const waiting = funds.filter((r) => r.fund.owed > 0);
+  const close = modal('Match your bank’s bucket balances', h('div', {},
+    h('p', { class: 'muted small', style: 'margin-top:0' }, 'Type what your bank shows in each bucket today. Wealthwright carries on from there; past months keep their numbers.'),
+    h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Bucket'), h('th', { class: 'num' }, 'Expected at the bank'), h('th', { class: 'num' }, 'Your bank shows'), h('th', { class: 'num' }, 'Difference'))),
+      h('tbody', {}, rows.map((x) => h('tr', {}, h('td', {}, x.r.name), h('td', { class: 'num muted' }, x.expect == null ? '—' : money(x.expect)), h('td', { class: 'num' }, x.input), x.off)))),
+    waiting.length ? h('p', { class: 'muted small', style: 'margin-bottom:0' }, `Your bank still holds what you haven’t moved to checking (${waiting.map((r) => `${r.name} ${money(r.fund.owed)}`).join(', ')}), so it shows more than the balance on the Budget page. If you’ve moved it already, click Moved… first.`) : null), [
+    btn('Cancel', () => close()),
+    btn('Save', async () => {
+      const changed = rows.filter((x) => x.input.value.trim() && toCents(x.input.value) !== x.expect);
+      const bad = changed.find((x) => toCents(x.input.value) == null);
+      if (bad) { bad.input.focus(); return toast(`Enter an amount for ${bad.r.name}.`); }
+      if (!changed.length) return close();
+      try {
+        for (const x of changed) {
+          await api('PUT', `/api/categories/${x.r.category_id}/fund`, { balance: toCents(x.input.value), as_of: state.today, drained: x.r.fund.drained || state.today });
+        }
+        close();
+        toast(`Updated ${changed.map((x) => x.r.name).join(', ')}.`);
+        await refreshMeta();
+        render();
+      } catch (e) { fail(e); }
+    }, 'primary')]);
+  const first = rows.find((x) => x.r.category_id === focus) || rows[0];
+  if (first) { first.input.focus(); first.input.select(); }
+}
+
+/** What really went into each bucket in a month, when it wasn't the planned amount: for that month, or from now on. */
+async function putInModal(month, focus) {
+  let funds;
+  try { funds = (await api('GET', '/api/budget?month=' + month)).rows.filter((r) => r.fund); } catch (e) { return fail(e); }
+  if (!funds.length) return toast('Make a category a savings bucket first (Budget page, budget type button).');
+  const now = month === thisMonth(), total = h('td', { class: 'num' }), diff = h('td', { class: 'num muted' });
+  const rows = funds.map((r) => ({ r, off: h('td', { class: 'num muted' }),
+    input: h('input', { class: 'cell money', inputmode: 'decimal', value: dollars(r.fund.put), 'aria-label': `Put into ${r.name}`, oninput: () => paint() }) }));
+  const cents = (x) => (x.input.value.trim() ? toCents(x.input.value) : 0);
+  const gap = (d) => (d ? `${d > 0 ? '+' : '−'}${money(Math.abs(d))}` : '');
+  function paint() {
+    for (const x of rows) x.off.textContent = gap((cents(x) || 0) - x.r.fund.monthly);
+    const sum = rows.reduce((s, x) => s + (cents(x) || 0), 0);
+    total.textContent = money(sum);
+    diff.textContent = gap(sum - funds.reduce((s, r) => s + r.fund.monthly, 0));
+  }
+  paint();
+  const pick = (v, text) => h('label', { style: 'display:block; margin:4px 0' }, h('input', { type: 'radio', name: 'putin-for', value: v, checked: v === 'once' || null }), ' ', text);
+  const when = h('div', { style: 'margin-top:10px' }, pick('once', `Just ${monthLabel(month)}`), pick('on', 'Every month from now on'));
+  const fixed = funds.filter((r) => (r.fund.balance_as_of || '').slice(0, 7) === month);
+  const close = modal(`What went into your buckets · ${monthLabel(month)}`, h('div', {},
+    h('p', { class: 'muted small', style: 'margin-top:0' }, 'Type what you really put in. The balances, the month’s budget and To invest follow it.'),
+    h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Bucket'), h('th', { class: 'num' }, 'Planned'), h('th', { class: 'num' }, 'Put in'), h('th', { class: 'num' }, 'Difference'))),
+      h('tbody', {}, rows.map((x) => h('tr', {}, h('td', {}, x.r.name, x.r.fund.extra ? h('div', { class: 'muted small' }, `and ${money(Math.abs(x.r.fund.extra))} ${x.r.fund.extra > 0 ? 'put in' : 'taken out'} once`) : null),
+        h('td', { class: 'num muted' }, money(x.r.fund.monthly)), h('td', { class: 'num' }, x.input), x.off))),
+      h('tfoot', {}, h('tr', { class: 'total' }, h('td', {}, 'Total'), h('td', { class: 'num' }, money(funds.reduce((s, r) => s + r.fund.monthly, 0))), total, diff))),
+    now ? when : null,
+    fixed.length ? h('p', { class: 'muted small', style: 'margin-bottom:0' }, `You typed in the balance of ${fixed.map((r) => r.name).join(', ')} this month, so that balance stays as it is; the budget and To invest still change.`) : null), [
+    btn('Cancel', () => close()),
+    btn('Save', async () => {
+      const bad = rows.find((x) => cents(x) == null || cents(x) < 0);
+      if (bad) { bad.input.focus(); return toast(`Enter an amount of zero or more for ${bad.r.name}.`); }
+      const on = now && when.querySelector('input:checked').value === 'on';
+      const changed = rows.filter((x) => cents(x) !== x.r.fund.put || on && cents(x) !== x.r.fund.monthly);
+      if (!changed.length) return close();
+      try {
+        await api('PUT', '/api/fund-months', { month, from_now_on: on, amounts: Object.fromEntries(changed.map((x) => [x.r.category_id, cents(x)])) });
+        close();
+        toast(on ? 'Saved as the monthly amounts from now on.' : `Saved for ${monthLabel(month)}.`);
+        await refreshMeta();
+        if (/^#\/(budget|checklist)/.test(location.hash)) render();
+      } catch (e) { fail(e); }
+    }, 'primary')]);
+  const first = rows.find((x) => x.r.category_id === focus) || rows[0];
+  first.input.focus(); first.input.select();
+}
+
+/** Record that money was moved out of a bucket to cover its purchases. The balance doesn't change: they're already
+ *  taken off. Moving more or less than was spent carries the difference over to the next move. */
 function movedModal(r) {
   const f = r.fund;
-  const date = h('input', { type: 'date', value: state.today, max: state.today, 'aria-label': 'Moved on' });
+  const date = h('input', { type: 'date', value: state.today, min: f.drained, max: state.today, 'aria-label': 'Moved on' });
+  const amount = h('input', { type: 'text', inputmode: 'decimal', value: dollars(f.owed), 'aria-label': 'Amount moved', oninput: () => paint() });
+  const after = h('p', { class: 'muted small', style: 'margin-bottom:0', 'aria-live': 'polite' });
+  function paint() {
+    const left = f.owed - (toCents(amount.value) || 0);
+    after.textContent = !left ? 'That covers all of it.' : left > 0 ? `${money(left)} stays in “To move” for next time.`
+      : `That’s ${money(-left)} more than you spent. It comes off what there is to move next. If you took it out for something else, record that part with Put money in once, Take out.`;
+  }
+  paint();
   const close = modal(`Moved money out of ${r.name}`, h('div', {},
-    h('p', { style: 'margin-top:0' }, `You spent `, h('b', {}, money(f.owed)), ` from ${r.name} since ${shortDate(f.drained)}. Once you’ve moved that from savings to checking, record it here and the next “To move” starts from this date.`),
-    field('Moved on', date)), [
+    h('p', { style: 'margin-top:0' }, `There’s `, h('b', {}, money(f.owed)), ` to move out of ${r.name} for what you’ve spent since ${shortDate(f.drained)}${
+      !f.carry ? '' : f.carry > 0 ? `, including ${money(f.carry)} from before then` : `, after the ${money(-f.carry)} you moved ahead`}. Enter what you moved from savings to checking.`),
+    field('Amount moved', amount), field('Moved on', date), after), [
     btn('Cancel', () => close()),
     btn('Record it', async () => {
+      const c = toCents(amount.value);
+      if (!c || c < 0) { amount.focus(); return toast('Enter an amount above zero.'); }
       try {
-        await api('PUT', `/api/categories/${r.category_id}/fund`, { drained: date.value || state.today, moved: true });
+        await api('PUT', `/api/categories/${r.category_id}/fund`, { drained: date.value || state.today, moved: true, amount: c });
         close();
-        toast(`Recorded: ${money(f.owed)} moved out of ${r.name}.`);
+        toast(`Recorded: ${money(c)} moved out of ${r.name}.`);
         render();
       } catch (e) { fail(e); }
     }, 'primary')]);
@@ -2166,10 +2319,33 @@ async function reportModal(month) {
     canSend && btn('Send now', sendNow, 'primary')]);
 }
 
+/** Every emailed report: sent, on its way, waiting, or missed, and why. */
+function reportHistory(st) {
+  if (!st.history.length) return null;
+  const at = (iso) => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const LOOK = { sent: ['ok', 'Sent'], waiting: ['warn', 'Waiting'], due: ['warn', 'Going out'], scheduled: ['', 'Coming up'], missed: ['bad', 'Not sent'],
+    failed: ['bad', 'Failed'], empty: ['', 'Nothing to send'] };
+  const why = (i) => ({
+    sent: i.sent_at ? `${at(i.sent_at)}${i.how === 'you' ? ', by you' : ''}${i.sent_to ? `, to ${i.sent_to}` : ''}${i.waited && i.how === 'auto' ? `. It waited for ${i.waited}.` : ''}` : 'Sent before this list was kept, so the time isn’t known.',
+    waiting: `Needs newer files for ${i.waited}. It goes within half an hour of importing them.`,
+    due: 'It goes within half an hour, while this PC is on.',
+    scheduled: !st.wait ? 'That day, or as soon as this PC is on after it.' : i.kind === 'month' ? 'Once every account’s files for the month are in.' : 'Once every account has a file from the week before.',
+    missed: i.error ? `The last try failed: ${i.error} Then the next one took over.` : i.waited ? `Still waiting for ${i.waited} when the next one took over.`
+      : 'It wasn’t ready or this PC was off at check time, and then the next one took over.',
+    failed: `${i.error} It tries again every half hour while this PC is on.`,
+    empty: 'Nothing has been brought in for that month yet. It goes once there is.' })[i.state] || '';
+  const last = st.last_run;
+  return h('div', { style: 'margin-top:16px' }, h('h3', { style: 'margin:0 0 6px' }, 'Sent and not sent'),
+    last ? h('p', { class: 'muted small', style: 'margin:0 0 6px' }, `Last looked for reports to send: ${at(last.at)}.`) : null,
+    h('div', { class: 'table-wrap' }, h('table', { class: 'small' }, h('thead', {}, h('tr', {}, h('th', {}, 'Report'), h('th', {}, 'Due'), h('th', {}, 'Status'), h('th'))),
+      h('tbody', {}, st.history.map((i) => h('tr', {}, h('td', {}, i.label), h('td', { class: 'nowrap' }, i.due ? shortDate(i.due) : ''),
+        h('td', { class: 'nowrap' }, h('span', { class: 'badge ' + (LOOK[i.state] || ['', ''])[0] }, (LOOK[i.state] || ['', i.state])[1])), h('td', { class: 'muted' }, why(i))))))));
+}
+
 /** Gmail sending and the automatic monthly send, on Reports → Emailed report. */
 function reportCard(settings) {
   const box = h('div', { class: 'card' });
-  const reportTo = h('input', { type: 'email', multiple: true, value: settings.report_to || '', placeholder: 'name@example.com', style: 'min-width:260px',
+  const reportTo = h('input', { type: 'email', multiple: true, value: settings.report_to || '', placeholder: 'name@example.com', style: 'min-width:340px', title: 'More than one? Put a comma between them.',
     onchange: async () => { try { await api('PUT', '/api/settings', { report_to: reportTo.value }); toast('Saved.'); paint(); } catch (e) { fail(e); } } });
 
   const saveWords = async () => { try { await api('PUT', '/api/settings', { household: household.value.trim(), report_voice: voice.value }); toast('Saved.'); refreshMeta(); } catch (e) { fail(e); } };
@@ -2195,12 +2371,14 @@ function reportCard(settings) {
     const toggle = h('input', { type: 'checkbox', checked: st.enabled, disabled: !ready });
     const pdays = h('input', { value: (st.progress.days || []).join(', '), placeholder: 'e.g. 15, 25', style: 'width:110px',
       'aria-label': 'Days for so-far reports', disabled: !st.enabled });
+    const wait = h('input', { type: 'checkbox', checked: st.wait, disabled: !st.enabled });
     const saveAuto = async () => {
-      try { await api('PUT', '/api/report/auto', { enabled: toggle.checked, day: day.value, progress_days: pdays.value }); paint(); } catch (e) { fail(e); paint(); }
+      try { await api('PUT', '/api/report/auto', { enabled: toggle.checked, day: day.value, progress_days: pdays.value, wait: wait.checked }); paint(); } catch (e) { fail(e); paint(); }
     };
     toggle.addEventListener('change', saveAuto);
     day.addEventListener('change', saveAuto);
     pdays.addEventListener('change', saveAuto);
+    wait.addEventListener('change', saveAuto);
     const p = st.progress;
     const dayLabel = (iso) => `the ${ordinal(Number(iso.slice(8)))}`;
     const thisOne = p.date && p.date.slice(0, 7) === thisMonth();
@@ -2209,36 +2387,38 @@ function reportCard(settings) {
       : p.state === 'sent' ? `So-far report for ${dayLabel(p.date)} sent.` + (p.next ? ` Next one: ${dayLabel(p.next)}.` : '')
       : p.state === 'waiting' ? `So-far report for ${dayLabel(p.date)} is waiting on files from the last week: ${p.waiting_on.join(', ')}.`
       : p.state === 'empty' ? 'No transactions yet this month, so there’s no so-far report to send.'
-      : `So-far report for ${dayLabel(p.date)} goes out at the next check.`;
+      : `So-far report for ${dayLabel(p.date)} goes out within half an hour, while this PC is on.`;
 
     const statusText = !st.enabled ? null
       : st.state === 'sent' ? `${st.label} report sent. Next one goes out on or after the ${ordinal(st.day)}.`
-      : st.state === 'scheduled' ? `${st.label} report goes out on or after the ${ordinal(st.day)}, once every account has its ${st.label.split(' ')[0]} file.`
+      : st.state === 'scheduled' ? `${st.label} report goes out on or after the ${ordinal(st.day)}${st.wait ? `, once every account has its ${st.label.split(' ')[0]} file` : ''}.`
       : st.state === 'later' ? `Starts with the ${st.first} report, on or after the ${ordinal(st.day)} of the month after.`
-      : st.state === 'waiting' ? `${st.label} report is waiting on: ${st.waiting_on.join(', ')}. Import their files and it sends within a day.`
+      : st.state === 'waiting' ? `${st.label} report is waiting on: ${st.waiting_on.join(', ')}. Import their files and it sends within half an hour.`
       : st.state === 'empty' ? `Wealthwright has no ${st.label} transactions, so there’s no report to send for it. ${monthLabel(monthAdd(st.month, 1))}’s report goes out on or after the ${ordinal(st.day)} of the month after.`
-      : `${st.label} report is ready and goes out at the next check (daily at 6pm, or when this PC is next on).`;
+      : `${st.label} report goes out within half an hour, while this PC is on.`;
     const lastRun = st.last_run && st.last_run.result.startsWith('failed')
       ? h('p', { class: 'small', style: 'color:var(--neg); margin:6px 0 0' }, `Last try (${st.last_run.at.replace('T', ' ')}): ${st.last_run.result}`) : null;
 
     box.replaceChildren(...[
       h('div', { class: 'toolbar', style: 'margin:0 0 10px' }, field('Name at the top', household), field('Written as', voice)),
       h('p', { class: 'muted small', style: 'margin:0 0 10px' }, 'Choose what’s in it on the ', h('a', { href: '#/customize?show=report' }, 'Customize page'), '.'),
-      h('div', { class: 'toolbar', style: 'margin:0 0 10px' }, field('Send the report to', reportTo),
+      h('div', { class: 'toolbar', style: 'margin:0 0 10px' }, field('Send the reports to (commas between addresses)', reportTo),
         btn('Preview or send a report', () => reportModal(st.month))),
       gmail,
       h('div', { class: 'toolbar', style: 'margin:12px 0 0' },
         h('label', { class: 'check' }, toggle, 'Email last month’s report automatically, on or after the'), day),
       h('p', { class: 'muted small', style: 'margin:6px 0 0' }, ready
-        ? 'It waits until every account you import files for has one from after the month ended, so the report is complete. Windows checks once a day; if this PC is off, it checks when it’s next on. Wealthwright doesn’t need to be open.'
+        ? 'It goes out that day while this PC is on, or as soon as it’s on after that. Wealthwright doesn’t need to be open.'
         : 'Set up Gmail above to turn this on.'),
       statusText && h('p', { class: 'small', style: 'margin:6px 0 0' }, h('b', {}, statusText)),
       h('div', { class: 'toolbar', style: 'margin:12px 0 0' },
         h('span', { class: st.enabled ? '' : 'muted' }, 'Also email how the current month is going (spent so far vs. budget) on the'), pdays,
         h('span', { class: 'muted small' }, 'days of the month, separated by commas')),
-      h('p', { class: 'muted small', style: 'margin:6px 0 0' }, 'Each one waits until every account has a file from the last week. If it’s still waiting when the next day comes, that one is skipped.'),
+      h('p', { class: 'muted small', style: 'margin:6px 0 0' }, 'If one hasn’t gone when the next day comes, or the month ends, it’s skipped for the newer report.'),
       progressText && h('p', { class: 'small', style: 'margin:6px 0 0' }, h('b', {}, progressText)),
-      lastRun].filter(Boolean));
+      h('div', { class: 'toolbar', style: 'margin:12px 0 0' }, h('label', { class: 'check' }, wait, 'Wait until every account’s files are in')),
+      h('p', { class: 'muted small', style: 'margin:6px 0 0' }, 'Ticked, a month’s report waits for a file from after the month ended, and a so-far report for one from the last week. Unticked, they go on their day with what’s there, and say which accounts are behind.'),
+      lastRun, reportHistory(st)].filter(Boolean));
   }
   paint();
   return box;

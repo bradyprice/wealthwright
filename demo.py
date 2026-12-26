@@ -228,6 +228,7 @@ def build(path):
         c.execute("""UPDATE categories SET fund=1, budget=NULL, fund_monthly=?, fund_balance=?, fund_as_of=?, fund_drained=?
                      WHERE id=?""", (monthly, balance, as_of, store._month_end(store._month_add(this, -1)), cat[name]))
         c.execute("INSERT INTO fund_rates VALUES (?,?,?)", (cat[name], "0000-00", monthly))
+    store._upgrade_funds(c)
 
     for text, category in (("GREEN BASKET", "Groceries"), ("LUNA TAQUERIA", "Dining Out"), ("CORNER FUEL", "Gas & Fuel"),
                            ("STREAMNEST, TUNECRATE, CLOUDSHELF", "Subscriptions")):
@@ -236,6 +237,13 @@ def build(path):
                              ("Review returns", "weekly", "returns"), ("Update every account's balance", "weekly", "balances"),
                              ("Decide what to invest", "monthly", "invest")):
         store.save_checklist_item(c, {"text": text, "freq": freq, "auto": auto, "links": []})
+    for kind, period, due, waited, sent in (
+            ("month", months[-3], months[-2] + "-05", None, months[-2] + "-05T18:00"),
+            ("progress", months[-2] + "-15", months[-2] + "-15", "Travel Card", None),
+            ("month", months[-2], months[-1] + "-05", "Travel Card", months[-1] + "-07T18:00")):
+        if (sent or due)[:10] <= store.today():
+            c.execute("INSERT INTO report_log(kind, period, due, waited, sent_at, sent_to, how) VALUES (?,?,?,?,?,?,'auto')",
+                      (kind, period, due, waited, sent, sent and "you@example.com"))
     c.execute("UPDATE imports SET added=(SELECT COUNT(*) FROM transactions t WHERE t.import_id = imports.id)")
     # A fuller dashboard than a new user's, to show what cards can do.
     dash = ["networth", "month", "app-budget-used", "app-buckets-now", "nw_chart", "cashflow", "categories", "recent",

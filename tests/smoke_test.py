@@ -401,7 +401,7 @@ for i, (d, amt) in enumerate([("2026-09-10", -1000), ("2026-09-20", -5000), ("20
               (chase, d, d, "KIDS STUFF", "KIDS STUFF", amt, kb, f"kb{i}"))
 c.commit()
 fs = lambda m: store.fund_status(c, store.Tree(c, m), kb, m)
-check("bucket: month of the balance", (fs("2026-09")["start"], fs("2026-09")["added"], fs("2026-09")["spent"], fs("2026-09")["end"]) == (100000, 0, 5000, 95000), fs("2026-09"))
+check("bucket: month of the balance", (fs("2026-09")["start"], fs("2026-09")["added"], fs("2026-09")["spent"], fs("2026-09")["end"]) == (71000, 30000, 6000, 95000), fs("2026-09"))
 check("bucket: a big month", (fs("2026-10")["start"], fs("2026-10")["added"], fs("2026-10")["spent"], fs("2026-10")["end"]) == (95000, 30000, 60000, 65000), fs("2026-10"))
 check("bucket: next month carries on", (fs("2026-11")["start"], fs("2026-11")["end"]) == (65000, 93000), fs("2026-11"))
 check("bucket: before the balance date, no balance", fs("2026-08")["end"] is None)
@@ -415,9 +415,9 @@ store.save_fund(c, kb, {"drained": store.today(), "moved": True})
 check("moved: nothing owed, same balance", fs("2026-11")["owed"] == 0 and fs("2026-11")["end"] == 93000, fs("2026-11"))
 # Ally showed $1,000 on Sep 15 but the $10 purchase on Sep 10 hadn't been covered yet: available is $990
 store.save_fund(c, kb, {"balance": 100000, "as_of": "2026-09-15", "drained": "2026-09-01"})
-check("uncovered purchase before the balance date comes off", fs("2026-09")["start"] == 99000 and fs("2026-11")["owed"] == 68000, fs("2026-09"))
+check("uncovered purchase before the balance date comes off", fs("2026-09")["end"] == 94000 and fs("2026-11")["owed"] == 68000, fs("2026-09"))
 store.save_fund(c, kb, {"drained": store.today(), "moved": True})
-check("moved after an uncovered stretch keeps the balance", fs("2026-11")["owed"] == 0 and fs("2026-09")["start"] == 99000, fs("2026-09"))
+check("moved after an uncovered stretch keeps the balance", fs("2026-11")["owed"] == 0 and fs("2026-09")["end"] == 94000, fs("2026-09"))
 # A new monthly amount applies from this month; earlier months keep theirs
 this_m = store.today()[:7]
 before = {m: fs(m)["end"] for m in ("2026-10",)}
@@ -426,6 +426,80 @@ check("monthly change leaves earlier months alone", fs("2026-10")["end"] == befo
 check("monthly change applies from this month", fs(this_m)["added"] == 50000 and store.Tree(c, this_m).cats[kb]["budget"] == 50000
       and store.Tree(c, "2026-10").cats[kb]["budget"] == 30000, fs(this_m))
 store.save_fund(c, kb, {"monthly": 30000})
+# What really went in one month, and moving more or less than was spent
+b4 = {m: fs(m)["end"] for m in ("2026-09", "2026-10", "2026-11")}
+inv = store.to_invest(c, "2026-10")["amount"]
+store.save_fund_month(c, {"month": "2026-10", "amounts": {str(kb): 25000}})
+check("one month's amount: that month and the balances after it", fs("2026-10")["added"] == 25000 and fs("2026-10")["monthly"] == 30000
+      and fs("2026-11")["added"] == 30000 and [b4[m] - fs(m)["end"] for m in b4] == [0, 5000, 5000], (b4, fs("2026-10"), fs("2026-11")))
+check("one month's amount: the budget and To invest", store.Tree(c, "2026-10").cats[kb]["budget"] == 25000
+      and store.to_invest(c, "2026-10")["amount"] == inv + 5000)
+store.save_fund_month(c, {"month": "2026-10", "amounts": {str(kb): 0}})
+check("one month's amount: nothing went in", fs("2026-10")["added"] == 0 and fs("2026-11")["added"] == 30000)
+store.save_fund_month(c, {"month": "2026-10", "amounts": {str(kb): 30000}})
+check("one month's amount: back to the plan", {m: fs(m)["end"] for m in b4} == b4 and not c.execute("SELECT 1 FROM fund_months").fetchone())
+store.save_fund_month(c, {"month": this_m, "amounts": {str(kb): 20000}})
+store.save_fund_month(c, {"month": this_m, "amounts": {str(kb): 35000}, "from_now_on": True})
+check("from now on: the monthly amount changes, earlier months don't", fs(this_m)["put"] == fs(this_m)["monthly"] == 35000
+      and fs(store._month_add(this_m, 2))["put"] == 35000 and fs("2026-10")["put"] == 30000, fs(this_m))
+store.save_fund(c, kb, {"monthly": 30000})
+for bad in ({"month": "2026-10", "amounts": {str(kb): -5}}, {"month": "2026-10", "amounts": {str(kb): None}}, {"month": "x", "amounts": {}},
+            {"month": "2026-10", "amounts": {str(kb): 5}, "from_now_on": True}, {"month": "2026-10", "amounts": {str(catid("Family")): 5}}):
+    try:
+        store.save_fund_month(c, bad); check("one month's amount: refuses bad input", False, bad)
+    except store.UserError:
+        pass
+store.save_fund(c, kb, {"balance": 100000, "as_of": "2026-09-15", "drained": "2026-09-15"})  # 67000 spent since
+end = fs("2026-11")["end"]
+store.save_fund(c, kb, {"drained": "2026-10-31", "moved": True, "amount": 50000})  # 65000 by then
+check("moved less: the rest is still to move", fs("2026-11")["owed"] == 17000 and fs("2026-11")["carry"] == 15000 and fs("2026-11")["end"] == end, fs("2026-11"))
+store.save_fund(c, kb, {"drained": store.today(), "moved": True, "amount": 20000})
+check("moved more: it comes off the next one", fs("2026-11")["owed"] == -3000 and fs("2026-11")["end"] == end, fs("2026-11"))
+check("moved more: the checklist has nothing to move", store._checklist_hint(c, f"bucket:{kb}", this_m)["ok"] is True)
+bank = fs(this_m)["end"] + fs(this_m)["owed"]
+store.save_fund(c, kb, {"balance": bank, "as_of": store.today(), "drained": store.today()})
+check("typing in the bank's balance keeps the difference", fs(this_m)["owed"] == -3000 and fs(this_m)["end"] == bank + 3000, fs(this_m))
+try:
+    store.save_fund(c, kb, {"drained": "2026-10-01", "moved": True, "amount": 100}); check("a move before the last one is refused", False)
+except store.UserError:
+    check("a move before the last one is refused", True)
+store.save_fund(c, kb, {"drained": store.today(), "moved": True})
+check("moved with no amount covers everything", fs(this_m)["owed"] == 0)
+
+
+def bucket_txn(d, amt, key):
+    c.execute("insert into transactions(account_id,date,original_date,payee,original_description,amount,category_id,dedupe_key) values (?,?,?,?,?,?,?,?)",
+              (chase, d, d, "KIDS STUFF", "KIDS STUFF", amt, kb, key))
+    c.commit()
+
+
+# Files that come in after the balance was typed, or after a move, with purchases from before it
+store.save_fund(c, kb, {"balance": 200000, "as_of": "2026-09-15", "drained": "2026-09-01"})
+a0 = fs(this_m)
+bucket_txn("2026-09-12", -20528, "late1")
+check("a purchase imported later, from before the balance, comes off it", a0["end"] - fs(this_m)["end"] == 20528 and fs(this_m)["owed"] - a0["owed"] == 20528, (a0, fs(this_m)))
+store.save_fund(c, kb, {"drained": store.today(), "moved": True, "amount": fs(this_m)["owed"]})
+a1 = fs(this_m)
+bucket_txn("2026-10-20", -700, "late2")
+check("a purchase imported after a move, from before it, is still to move", a1["owed"] == 0 and fs(this_m)["owed"] == 700
+      and fs(this_m)["carry"] == 700 and a1["end"] - fs(this_m)["end"] == 700, fs(this_m))
+past = {m: fs(m)["end"] for m in ("2026-09", "2026-10")}
+store.save_fund(c, kb, {"balance": 123456, "as_of": store.today(), "drained": fs(this_m)["drained"]})
+check("typing a new balance: the bank's number, less what's still to move", fs(this_m)["end"] == 123456 - 700 and fs(this_m)["owed"] == 700, fs(this_m))
+check("typing a new balance: past months keep theirs", {m: fs(m)["end"] for m in past} == past, (past, fs("2026-10")))
+s_ = fs(this_m)
+check("typing a new balance: its month still adds up", s_["start"] + s_["added"] - s_["spent"] == s_["end"] and s_["added"] == s_["put"], s_)
+# A database from before fund_from keeps the numbers it showed
+for old_ in ("2026-09-01", "2026-10-15"):
+    c.execute("DELETE FROM fund_past")
+    c.execute("UPDATE categories SET fund_balance=90000, fund_as_of='2026-09-15', fund_drained=?, fund_from=NULL, fund_carry=0, fund_moved=0 WHERE id=?", (old_, kb))
+    store._upgrade_funds(c)
+    check(f"older data ({old_}): same balance and same to move", fs("2026-09")["end"] == 90000 - store._spent_between(c, [kb], "2026-09-15", "2026-09-30")
+          and fs(this_m)["owed"] == store._spent_between(c, [kb], old_, store.today()), fs("2026-09"))
+c.execute("DELETE FROM transactions WHERE dedupe_key IN ('late1','late2')")
+c.commit()
+store.save_fund(c, kb, {"balance": 100000, "as_of": "2026-09-15", "drained": "2026-09-01"})
+store.save_fund(c, kb, {"drained": store.today(), "moved": True})
 store.save_seasonal(c, kb, {"seasonal": True})
 check("seasonal turns a bucket off", not store.Tree(c).cats[kb]["fund"])
 store.save_fund(c, kb, {"fund": True})
@@ -438,6 +512,21 @@ real_spend = sum(r["actual"] for r in b10["rows"] if r["kind"] == "expense" and 
 check("to invest uses bucket set-asides, not bucket purchases", inv["into_buckets"] == 30000
       and inv["spending"] == real_spend - 60000 + 30000 and inv["amount"] == inv["income"] - inv["spending"], (inv, real_spend))
 check("invest history ends with this month", [m["month"] for m in store.invest_history(c, 3)][-1] == store.today()[:7])
+
+# Which rules match a transaction, the one that's used first
+c.execute("savepoint which")
+rt = c.execute("""insert into transactions(account_id, date, original_date, payee, original_description, amount, dedupe_key)
+                  values ((select min(id) from accounts), '2026-01-05', '2026-01-05', 'Zebra', 'ZEBRA MART 0042', -1599, 'which')""").lastrowid
+c.execute("delete from rules")
+for text_, acct_only, lo_ in (("zebra", None, None), ("zebra mart", None, None), ("zebra mart", None, 1599), ("zebra mart", None, 5000), ("giraffe", None, None)):
+    c.execute("insert into rules(match_text, account_id, category_id, amount_min) values (?,?,1,?)", (text_, acct_only, lo_))
+got_ = store.transaction_rules(c, rt)
+check("rules matching a transaction, the used one first", [(r["match_text"], r["amount_min"]) for r in got_] ==
+      [("zebra mart", 1599), ("zebra mart", None), ("zebra", None)] and "terms" not in got_[0], got_)
+check("the first is the one that's applied", store.Categorizer(c).rule_for("ZEBRA MART 0042 Zebra", 1, -1599)["id"] == got_[0]["id"])
+c.execute("delete from rules")
+check("no rule matches", store.transaction_rules(c, rt) == [])
+c.execute("rollback to which"); c.execute("release which")
 
 # Checklist: weekly items tick per ISO week, end-of-month items per month (last month until the 25th)
 wk, mo = store._checklist_periods("2026-11-25")

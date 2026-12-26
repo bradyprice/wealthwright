@@ -3,6 +3,7 @@ import base64
 import bisect
 import csv
 import datetime as dt
+import functools
 import io
 import json
 import re
@@ -53,9 +54,12 @@ CREATE TABLE IF NOT EXISTS categories (
   seasonal INTEGER NOT NULL DEFAULT 0,  -- budget follows the same month in past years (see seasonal_budget)
   fund INTEGER NOT NULL DEFAULT 0,      -- a savings bucket: money set aside monthly, spent in chunks (see fund_status)
   fund_monthly INTEGER,                 -- set aside each month
-  fund_balance INTEGER,                 -- what's available in the bucket at the end of fund_as_of (purchases taken out)
+  fund_balance INTEGER,                 -- what the bank showed in the bucket at the end of fund_as_of
   fund_as_of TEXT,
   fund_drained TEXT,                    -- the last day you moved money out of the bucket to cover its purchases
+  fund_from TEXT,                       -- purchases after this day hadn't been moved out when the balance was typed
+  fund_carry INTEGER NOT NULL DEFAULT 0, -- and this much from before it (below zero: moved ahead)
+  fund_moved INTEGER NOT NULL DEFAULT 0, -- moved out since the balance was typed
   savings INTEGER NOT NULL DEFAULT 0    -- money saved, not spent: Dashboard, Budget and Trends can leave it out (a parent covers its subs)
 );
 -- Your own finance checklist: weekly and end-of-month items, ticked off per week or month.
@@ -80,6 +84,22 @@ CREATE TABLE IF NOT EXISTS fund_rates (
   from_month TEXT NOT NULL,
   amount INTEGER NOT NULL,
   PRIMARY KEY (category_id, from_month)
+);
+-- A bucket's earlier typed balances, so past months keep theirs after a newer one is typed.
+CREATE TABLE IF NOT EXISTS fund_past (
+  category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+  as_of TEXT NOT NULL,
+  balance INTEGER NOT NULL,
+  from_day TEXT NOT NULL,
+  carry INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (category_id, as_of)
+);
+-- What really went into a bucket in one month, when it wasn't the usual monthly amount.
+CREATE TABLE IF NOT EXISTS fund_months (
+  category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+  month TEXT NOT NULL,
+  amount INTEGER NOT NULL,
+  PRIMARY KEY (category_id, month)
 );
 -- Money put into (or, below zero, taken out of) a savings bucket once, on top of its monthly amount.
 CREATE TABLE IF NOT EXISTS fund_extras (
@@ -235,6 +255,11 @@ CREATE TABLE IF NOT EXISTS recurring_shares (
   pct INTEGER,            -- as a percentage, or
   cents INTEGER           -- as a fixed amount each time
 );
+CREATE TABLE IF NOT EXISTS recurring_amounts (
+  key TEXT PRIMARY KEY,   -- a recurring item's key: what it is each time from now on, as you typed it
+  cents INTEGER NOT NULL, -- always above zero; the item says whether it's in or out
+  since TEXT NOT NULL     -- the day you said so
+);
 CREATE TABLE IF NOT EXISTS recurring_marks (
   key TEXT PRIMARY KEY,
   status TEXT NOT NULL,
@@ -252,6 +277,19 @@ CREATE TABLE IF NOT EXISTS review_expected (
   name TEXT NOT NULL,     -- the payee as it was on the charge you said it about
   amount INTEGER NOT NULL,-- the largest charge you've said that about (positive)
   created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+-- Each emailed report: when it was due, what it waited for, and when it went (see mailer.history).
+CREATE TABLE IF NOT EXISTS report_log (
+  kind TEXT NOT NULL,     -- 'month' or 'progress' (the month so far)
+  period TEXT NOT NULL,   -- the month (YYYY-MM), or the so-far report's day (YYYY-MM-DD)
+  due TEXT,
+  waited TEXT,            -- the accounts it was waiting for at the last check that found it not ready
+  error TEXT,             -- what went wrong at the last try
+  checked_at TEXT,
+  sent_at TEXT,
+  sent_to TEXT,
+  how TEXT,               -- 'auto' or 'you'
+  PRIMARY KEY (kind, period)
 );
 -- Statement balances, typed in or read from a statement PDF, to check the account's transactions against.
 -- For a card or loan, the balances are what's owed (positive).
@@ -274,6 +312,12 @@ CREATE TABLE IF NOT EXISTS card_cycles (
   close_day INTEGER NOT NULL,
   due_day INTEGER NOT NULL,
   pay_from INTEGER REFERENCES accounts(id) ON DELETE SET NULL
+);
+-- What a card's bank said was left to pay on its last statement, as the user typed it on a day.
+CREATE TABLE IF NOT EXISTS card_due (
+  account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  amount INTEGER NOT NULL,
+  as_of TEXT NOT NULL
 );
 -- One row per categorised piece of money that counts in reports: a split line, or the whole
 -- transaction when it isn't split. Hidden transactions are left out.
@@ -351,7 +395,9 @@ MIGRATIONS = [("accounts", "download_url", "TEXT"), ("rules", "amount_min", "INT
               ("categories", "seasonal", "INTEGER NOT NULL DEFAULT 0"),
               ("categories", "fund", "INTEGER NOT NULL DEFAULT 0"), ("categories", "fund_monthly", "INTEGER"),
               ("categories", "fund_balance", "INTEGER"), ("categories", "fund_as_of", "TEXT"),
-              ("categories", "fund_drained", "TEXT"), ("checklist_items", "parent_id", "INTEGER"),
+              ("categories", "fund_drained", "TEXT"), ("categories", "fund_carry", "INTEGER NOT NULL DEFAULT 0"),
+              ("categories", "fund_from", "TEXT"), ("categories", "fund_moved", "INTEGER NOT NULL DEFAULT 0"),
+              ("checklist_items", "parent_id", "INTEGER"),
               ("splits", "hidden", "INTEGER NOT NULL DEFAULT 0"), ("returns_dismissed", "reviewed_at", "TEXT"),
               ("rules", "tag", "TEXT"), ("statements", "due_date", "TEXT"),
               ("categories", "savings", "INTEGER NOT NULL DEFAULT 0")]
@@ -365,6 +411,21 @@ def _migrate(conn):
     view = SCHEMA[SCHEMA.index("CREATE VIEW IF NOT EXISTS lines"):]  # the view is the last thing in SCHEMA
     conn.execute("DROP VIEW IF EXISTS lines")
     conn.execute(view.rstrip().rstrip(";"))
+    _upgrade_funds(conn)
+
+
+def _upgrade_funds(conn):
+    """Buckets set up before fund_from: fund_balance was what's available, with purchases not moved out yet already
+    taken off. Turn it into what the bank showed. Nothing they see changes."""
+    for c in conn.execute("SELECT * FROM categories WHERE fund_balance IS NOT NULL AND fund_as_of IS NOT NULL AND fund_from IS NULL").fetchall():
+        fam, as_of = _fund_family(conn, c["id"]), c["fund_as_of"]
+        drained = c["fund_drained"] or as_of
+        if drained <= as_of:
+            conn.execute("UPDATE categories SET fund_from=?, fund_moved=0, fund_balance=? WHERE id=?",
+                         (drained, c["fund_balance"] + c["fund_carry"] + _spent_between(conn, fam, drained, as_of), c["id"]))
+        else:
+            conn.execute("UPDATE categories SET fund_from=?, fund_moved=?, fund_carry=0 WHERE id=?",
+                         (as_of, _spent_between(conn, fam, as_of, drained) - c["fund_carry"], c["id"]))
 
 
 def init(path):
@@ -620,11 +681,54 @@ def _fund_family(conn, category_id):
     return [category_id] + [r[0] for r in conn.execute("SELECT id FROM categories WHERE parent_id=?", (category_id,))]
 
 
-def _fund_rates(conn, category_id, fallback):
+def _fund_plan(conn, category_id, fallback):
     """[(from_month, amount)] oldest first; a bucket set up before this history existed uses its one amount."""
     rates = [(r[0], r[1]) for r in conn.execute(
         "SELECT from_month, amount FROM fund_rates WHERE category_id=? ORDER BY from_month", (category_id,))]
     return rates or [("0000-00", fallback or 0)]
+
+
+def _fund_rates(conn, category_id, fallback):
+    """_fund_plan() with the months where something else really went in."""
+    plan = _fund_plan(conn, category_id, fallback)
+    rates = dict(plan)
+    months = conn.execute("SELECT month, amount FROM fund_months WHERE category_id=?", (category_id,)).fetchall()
+    for m, _ in months:  # the month after goes back to the plan
+        rates.setdefault(_month_add(m, 1), _rate_in(plan, _month_add(m, 1)))
+    rates.update((m, a) for m, a in months)
+    return sorted(rates.items())
+
+
+def save_fund_month(conn, data):
+    """What really went into buckets in a month: {"month": "2026-12", "amounts": {"28": 25000}, "from_now_on": false}.
+    An amount equal to the monthly one goes back to the plan. from_now_on makes them the monthly amounts instead."""
+    month = str(data.get("month") or "")
+    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+        raise UserError("Pick a month.")
+    keep = bool(data.get("from_now_on"))
+    if keep and month != today()[:7]:
+        raise UserError("A new monthly amount can only start this month.")
+    todo = []
+    for cid, amount in (data.get("amounts") or {}).items():
+        c = conn.execute("SELECT * FROM categories WHERE id=?", (int(cid),)).fetchone()
+        if not c or not c["fund"]:
+            raise UserError("That category isn't a savings bucket.")
+        try:
+            amount = int(amount)
+        except (TypeError, ValueError):
+            raise UserError(f"Enter an amount for {c['name']} (0 if nothing went in).")
+        if not 0 <= amount <= 10 ** 11:
+            raise UserError(f"Enter an amount of zero or more for {c['name']}. To take money out, use Put money in once.")
+        todo.append((c, amount))
+    for c, amount in todo:
+        planned = _rate_in(_fund_plan(conn, c["id"], c["fund_monthly"]), month)
+        conn.execute("DELETE FROM fund_months WHERE category_id=? AND month=?", (c["id"], month))
+        if amount != planned and keep:
+            save_fund(conn, c["id"], {"monthly": amount})
+        elif amount != planned:
+            conn.execute("INSERT INTO fund_months VALUES (?,?,?)", (c["id"], month, amount))
+    conn.commit()
+    return {"ok": True}
 
 
 def _rate_in(rates, month):
@@ -685,26 +789,37 @@ def fund_status(conn, tree, category_id, month):
     spent from it since you last moved money out of the bucket to cover purchases, i.e. what to move now.
 
     Balances are what's really available: purchases come off when they happen, even before you move the money,
-    so the bank shows balance + owed. They're None before the balance date, or until you enter one."""
+    so the bank shows balance + owed. They're None before the balance date, or until you enter one. What hadn't been
+    moved out when a balance was typed is worked out now, from the purchases' dates: files often come in later."""
     c = tree.cats[category_id]
     fam = list(tree.family(category_id)) if not c["parent_id"] else [category_id]
     end, prev_end = _month_end(month), _month_end(_month_add(month, -1))
     rates, as_of, bal = _fund_rates(conn, category_id, c["fund_monthly"]), c["fund_as_of"], c["fund_balance"]
+    since, carry = c["fund_from"], c["fund_carry"]
+    unmoved = lambda day: carry + _spent_between(conn, fam, since, day) - c["fund_moved"] if since else None  # noqa: E731
     extras = fund_extras(conn, category_id)
     ex = lambda after, through: sum(x["amount"] for x in extras if after < x["date"] <= through)  # noqa: E731
     drained = c["fund_drained"] or as_of
-    out = {"monthly": _rate_in(rates, month), "balance_as_of": as_of, "drained": drained, "start": None, "end": None,
-           "owed": _spent_between(conn, fam, drained, today()) if drained else None,
+    # monthly: the plan; put: what went in instead, if they said so
+    put = _rate_in(rates, month)
+    out = {"monthly": _rate_in(_fund_plan(conn, category_id, c["fund_monthly"]), month), "put": put,
+           "carry": unmoved(drained) if since and drained else 0, "balance_as_of": as_of, "drained": drained,
+           "start": None, "end": None, "owed": unmoved(today()),
            "extras": [x for x in extras if prev_end < x["date"] <= end]}
     out["extra"] = sum(x["amount"] for x in out["extras"])
+    if as_of and end < as_of:  # a month before the newest balance: use the one typed before it, if there was
+        past = conn.execute("SELECT * FROM fund_past WHERE category_id=? AND as_of<=? ORDER BY as_of DESC LIMIT 1", (category_id, end)).fetchone()
+        if past:
+            as_of, bal, since, carry = past["as_of"], past["balance"], past["from_day"], past["carry"]
     if not as_of or bal is None or end < as_of:
-        out.update(added=out["monthly"] + out["extra"], spent=_spent_between(conn, fam, prev_end, end))
+        out.update(added=put + out["extra"], spent=_spent_between(conn, fam, prev_end, end))
         return out
-    # The balance on as_of already holds what was put in by then; one-off amounts after it are added like the monthly ones.
+    # The balance on as_of already holds what was put in by then; one-off amounts after it are added like the monthly
+    # ones. In its own month, the start is worked back from it.
+    bal -= carry + _spent_between(conn, fam, since, as_of)  # what's available: without what's still to be moved out
     anchor_month = as_of[:7]
-    after = as_of if month == anchor_month else prev_end
-    out["added"] = (out["monthly"] if month > anchor_month else 0) + ex(after, end)
-    out["spent"] = _spent_between(conn, fam, after, end)
+    out["added"] = put + out["extra"]
+    out["spent"] = _spent_between(conn, fam, prev_end, end)
     put_in = sum(_rate_in(rates, _month_add(anchor_month, k)) for k in range(1, _months_between(anchor_month, month) + 1))
     out["end"] = bal + put_in + ex(as_of, end) - _spent_between(conn, fam, as_of, end)
     out["start"] = out["end"] - out["added"] + out["spent"]
@@ -715,10 +830,11 @@ def save_fund(conn, category_id, data):
     """Make a category a savings bucket (or not) and keep its running balance right.
 
     {"fund": true, "monthly": 25000, "balance": 120000, "as_of": "2026-11-25", "drained": "2026-11-01"}
-    - balance: what the bank shows in the bucket on as_of. Purchases since `drained` (or as_of) that you haven't
-      moved money out for yet are taken off, so the stored balance is what's really available.
+    - balance: what the bank shows in the bucket on as_of. Purchases since `drained` (or as_of) haven't been moved
+      out of it yet. Leaving `drained` as it was keeps count of what's been moved so far.
     - drained: the last day you moved money out of the bucket for its purchases. With "moved": true it records a new
-      transfer (the balance stays); without, it corrects the date (the balance as of the balance date adjusts).
+      transfer (what's available stays); without, it corrects the date.
+    - amount, with "moved": what was really moved. The difference from what was owed carries over to the next move.
     - monthly: what goes in each month. A change applies from this month on; earlier months keep the old amount.
     A bucket isn't seasonal."""
     cur = conn.execute("SELECT * FROM categories WHERE id=?", (category_id,)).fetchone()
@@ -735,25 +851,45 @@ def save_fund(conn, category_id, data):
     if "balance" in data:
         v = data["balance"]
         if v in (None, ""):
-            conn.execute("UPDATE categories SET fund_balance=NULL, fund_as_of=NULL, fund_drained=NULL WHERE id=?", (category_id,))
+            conn.execute("""UPDATE categories SET fund_balance=NULL, fund_as_of=NULL, fund_drained=NULL, fund_from=NULL, fund_carry=0,
+                            fund_moved=0 WHERE id=?""", (category_id,))
+            conn.execute("DELETE FROM fund_past WHERE category_id=?", (category_id,))
         else:
             as_of = valid_date(data.get("as_of") or t)
+            if as_of > t:
+                raise UserError("That date hasn't happened yet.")
             drained = min(valid_date(data["drained"]) if data.get("drained") else as_of, as_of)
-            available = int(v) - (_spent_between(conn, fam, drained, as_of) if drained < as_of else 0)
-            conn.execute("UPDATE categories SET fund_balance=?, fund_as_of=?, fund_drained=? WHERE id=?",
-                         (available, as_of, drained, category_id))
+            if cur["fund_from"] and drained == cur["fund_drained"] and cur["fund_from"] <= as_of:
+                since, carry = cur["fund_from"], cur["fund_carry"] - cur["fund_moved"]
+            else:
+                since, carry = drained, 0
+            if cur["fund_from"] and cur["fund_as_of"] and cur["fund_balance"] is not None:
+                conn.execute("INSERT OR REPLACE INTO fund_past(category_id, as_of, balance, from_day, carry) VALUES (?,?,?,?,?)",
+                             (category_id, cur["fund_as_of"], cur["fund_balance"], cur["fund_from"], cur["fund_carry"]))
+            conn.execute("DELETE FROM fund_past WHERE category_id=? AND as_of>=?", (category_id, as_of))
+            conn.execute("""UPDATE categories SET fund_balance=?, fund_as_of=?, fund_drained=?, fund_from=?, fund_carry=?,
+                            fund_moved=0 WHERE id=?""", (int(v), as_of, drained, since, carry, category_id))
     elif data.get("drained"):
         new = valid_date(data["drained"])
         if new > t:
             raise UserError("That date hasn't happened yet.")
         c = conn.execute("SELECT * FROM categories WHERE id=?", (category_id,)).fetchone()
-        if not data.get("moved") and c["fund_as_of"] and c["fund_balance"] is not None:
-            # Correcting the date: purchases before the balance date that were (or weren't) covered yet change what
-            # was available then. Recording a new transfer ("moved") doesn't: its purchases are already taken off.
-            as_of, old = c["fund_as_of"], c["fund_drained"] or c["fund_as_of"]
-            pre = lambda d: _spent_between(conn, fam, min(d, as_of), as_of)
-            conn.execute("UPDATE categories SET fund_balance=? WHERE id=?", (c["fund_balance"] + pre(old) - pre(new), category_id))
-        conn.execute("UPDATE categories SET fund_drained=? WHERE id=?", (new, category_id))
+        since, carry, moved, old = c["fund_from"], c["fund_carry"], c["fund_moved"], c["fund_drained"] or c["fund_as_of"]
+        if data.get("moved") and data.get("amount") is not None:
+            amount = int(data["amount"])
+            if not since:
+                raise UserError("Set the bucket's balance first.")
+            if new < old:
+                raise UserError(f"You've already recorded a move on {old}. Pick that day or a later one.")
+            if amount <= 0:
+                raise UserError("Enter an amount above zero.")
+            moved += amount
+        elif not since or not data.get("moved") and new <= (c["fund_as_of"] or new):
+            since, carry, moved = new, 0, 0  # everything up to then was covered when the balance was typed
+        else:
+            moved = carry + _spent_between(conn, fam, since, new)  # everything up to then has been moved out by now
+        conn.execute("UPDATE categories SET fund_drained=?, fund_from=?, fund_carry=?, fund_moved=? WHERE id=?",
+                     (new, since, carry, moved, category_id))
     if "monthly" in data:
         v = data["monthly"]
         v = None if v in (None, "") else max(0, int(v))
@@ -822,8 +958,8 @@ def _checklist_hint(conn, auto, month):
         f = fund_status(conn, tree, cid, today()[:7])
         if f["owed"] is None:
             return {"ok": None, "text": "Set its balance on the Budget page"}
-        return {"ok": not f["owed"], "owed": f["owed"], "since": f["drained"],
-                "text": "Nothing spent from it" if not f["owed"] else None}
+        return {"ok": f["owed"] <= 0, "owed": max(0, f["owed"]), "since": f["drained"],
+                "text": "Nothing to move" if f["owed"] < 0 else "Nothing spent from it" if not f["owed"] else None}
     if auto and auto.startswith("give:"):
         return _to_give(conn, auto)
     return None
@@ -1131,6 +1267,7 @@ def _terms(match_text):
     return [t for t in _split_terms(match_text) if not _too_short(t)]
 
 
+@functools.lru_cache(maxsize=2048)  # one description is compared with every rule
 def _squash(s):
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
@@ -1177,7 +1314,11 @@ class Categorizer:
     def rule_for(self, text, account_id, amount=None):
         """The most specific matching rule: longest matching text wins, then a rule with an amount, then an
         account-specific rule. A rule with an amount only matches transactions within it."""
-        best, best_key = None, (0, 0, 0)
+        return next(iter(self.matches(text, account_id, amount)), None)
+
+    def matches(self, text, account_id, amount=None):
+        """Every rule that matches, the one that's used first."""
+        found = []
         for r in self.rules:
             if r["account_id"] and r["account_id"] != account_id:
                 continue
@@ -1186,9 +1327,9 @@ class Categorizer:
             n = _match_len(r["terms"], text)
             has_amount = r["amount_min"] is not None or r["amount_max"] is not None
             key = (n, 1 if has_amount else 0, 1 if r["account_id"] else 0)
-            if n and key > best_key:
-                best, best_key = r, key
-        return best
+            if n:
+                found.append((key, r))
+        return [r for _, r in sorted(found, key=lambda x: x[0], reverse=True)]
 
     def bank_category(self, text):
         t = (text or "").lower()
@@ -1225,8 +1366,13 @@ def apply_rules(conn, rule_id=None, overwrite=False, dry_run=False):
     if not overwrite:
         where += " AND t.category_id IS NULL"
     changed = 0
+    # One rule: only what it matches needs comparing with the others.
+    mine = next((r["terms"] for r in cz.rules if r["id"] == rule_id), None)
     for t in conn.execute(f"SELECT * FROM transactions t WHERE {where}").fetchall():
-        rule = cz.rule_for((t["original_description"] or "") + " " + t["payee"], t["account_id"], t["amount"])
+        text = (t["original_description"] or "") + " " + t["payee"]
+        if mine is not None and not _match_len(mine, text):
+            continue
+        rule = cz.rule_for(text, t["account_id"], t["amount"])
         if not rule or (rule_id and rule["id"] != rule_id):
             continue
         cat = None if rule["uncategorize"] else rule["category_id"] or t["category_id"]
@@ -1239,6 +1385,15 @@ def apply_rules(conn, rule_id=None, overwrite=False, dry_run=False):
     return changed
 
 
+def transaction_rules(conn, txn_id):
+    """The rules that match a transaction, the one that's used first."""
+    t = conn.execute("SELECT original_description, payee, account_id, amount FROM transactions WHERE id=?", (txn_id,)).fetchone()
+    if not t:
+        raise UserError("Transaction not found.")
+    found = Categorizer(conn).matches((t["original_description"] or "") + " " + t["payee"], t["account_id"], t["amount"])
+    return [{k: v for k, v in r.items() if k != "terms"} for r in found]
+
+
 def tag_rule_matches(conn, rule_id):
     """Give a rule's tag to every past transaction the rule matches (where it's the rule that wins). Returns how
     many got it."""
@@ -1246,8 +1401,10 @@ def tag_rule_matches(conn, rule_id):
     if not r or not r["tag"]:
         return 0
     cz = Categorizer(conn)
+    mine = next(x["terms"] for x in cz.rules if x["id"] == rule_id)
     ids = [t["id"] for t in conn.execute("SELECT id, original_description, payee, account_id, amount FROM transactions")
-           if (m := cz.rule_for((t["original_description"] or "") + " " + t["payee"], t["account_id"], t["amount"]))
+           if _match_len(mine, (t["original_description"] or "") + " " + t["payee"])
+           and (m := cz.rule_for((t["original_description"] or "") + " " + t["payee"], t["account_id"], t["amount"]))
            and m["id"] == rule_id]
     return add_tags(conn, ids, [r["tag"]])
 
@@ -2388,7 +2545,7 @@ SETTING_KEYS = ("report_to", "watch_enabled", "watch_folder",
                 "report_choice",                       # the setup guide's answer: "auto", "self" or "no"
                 "simplefin_on", "simplefin_last", "simplefin_note", "simplefin_calls",
                 # Set by mailer.py, not by the page directly.
-                "report_from", "mail_method", "report_last_sent", "auto_send", "auto_send_day", "auto_send_last_run", "auto_from",
+                "report_from", "mail_method", "report_last_sent", "auto_send", "auto_send_day", "auto_send_last_run", "auto_send_claim", "report_wait", "auto_from",
                 "progress_days", "progress_last_sent",
                 # updates.py
                 "update_check", "update_auto", "update_checked", "update_latest", "seen_version",

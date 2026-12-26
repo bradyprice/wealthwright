@@ -189,6 +189,91 @@ check("revoked app password is reported", res.startswith("failed") and "failed" 
 mailer.set_auto(c, False, db)
 check("turned off, it does nothing", mailer.run_auto(c, dt.date(2026, 12, 9), smtp=FakeSMTP) == "off")
 
+# The list of what was sent and what wasn't
+c.execute("DELETE FROM report_log"); c.commit()
+store.save_settings(c, {"report_last_sent": "2026-10", "progress_last_sent": "2026-11-25", "auto_from": ""})
+mailer.set_auto(c, True, db, 5, "15,25")
+hist = lambda day: {i["label"] + (i["due"][7:] if i["kind"] == "progress" else ""): i for i in mailer.auto_status(c, day)["history"]}
+real_send, mailer.send = mailer.send, lambda *a, **k: (_ for _ in ()).throw(store.UserError("Gmail said no."))
+mailer.run_auto(c, dt.date(2026, 12, 9), smtp=FakeSMTP)
+mailer.send = real_send
+g = hist(dt.date(2026, 12, 9))
+check("history: a failed try says why", g["November 2026"]["state"] == "failed" and g["November 2026"]["error"] == "Gmail said no.", g.get("November 2026"))
+check("history: known from the last one sent", g["October 2026"]["state"] == "sent" and not g["October 2026"]["sent_at"]
+      and g["November 2026 so far-25"]["state"] == "sent" and "September 2026" not in g and "November 2026 so far-15" not in g, list(g))
+check("history: what's coming up, once each", g["December 2026 so far-15"]["state"] == "scheduled" and "December 2026 so far-25" not in g
+      and g["December 2026"]["state"] == "scheduled", {k: v["state"] for k, v in g.items()})
+g = hist(dt.date(2026, 12, 26))
+check("history: one that was passed over wasn't sent", g["December 2026 so far-15"]["state"] == "missed", g["December 2026 so far-15"])
+c.execute("DELETE FROM report_log"); c.commit()
+mailer._log(c, "progress", "2026-12-15", waited="Chase Sapphire")
+g = hist(dt.date(2026, 12, 26))
+check("history: and says what it waited for", g["December 2026 so far-15"]["waited"] == "Chase Sapphire")
+store.save_settings(c, {"report_to": "sam@example.com"})
+FakeSMTP.sent.clear()
+real_login, mailer._login = mailer._login, lambda *a: None
+mailer.send(c, "2026-12", smtp=FakeSMTP, through="2026-12-26", how="auto", period="2026-12-25")
+mailer.send(c, "2026-11", smtp=FakeSMTP, test=True)
+g = hist(dt.date(2026, 12, 26))
+one = g["December 2026 so far-25"]
+check("history: a so-far report sent late is under its day", one["state"] == "sent" and one["sent_to"] == "sam@example.com" and one["how"] == "auto" and one["sent_at"], one)
+check("history: a test isn't listed as sent", g["November 2026"]["state"] != "sent", g["November 2026"])
+mailer.send(c, "2026-11", smtp=FakeSMTP)
+check("history: sent by hand", hist(dt.date(2026, 12, 26))["November 2026"]["how"] == "you")
+mailer._login = real_login
+
+# Who they go to: everyone on the list, and sending one by hand to someone else doesn't change it
+store.save_settings(c, {"report_to": "sam@example.com, alex@example.com"})
+real_login, mailer._login = mailer._login, lambda *a: None
+FakeSMTP.sent.clear()
+mailer.send(c, "2026-11", to="kit@example.com", smtp=FakeSMTP)
+check("sending one by hand leaves the list alone", FakeSMTP.sent[0]["To"] == "kit@example.com"
+      and store.get_settings(c)["report_to"] == "sam@example.com, alex@example.com")
+mailer.send(c, "2026-11", smtp=FakeSMTP, how="auto")
+check("an automatic one goes to everyone on the list", FakeSMTP.sent[1]["To"] == "sam@example.com, alex@example.com", FakeSMTP.sent[1]["To"])
+store.save_settings(c, {"report_to": ""})
+mailer.send(c, "2026-11", to="sam@example.com", smtp=FakeSMTP)
+check("the first one sets the list", store.get_settings(c)["report_to"] == "sam@example.com")
+mailer._login = real_login
+
+# Checking every half hour the PC is on, shared between Windows' task and the open app
+at_ = lambda s: store.save_settings(c, {"auto_send_last_run": '{"at": "%s", "result": "waiting"}' % s})
+at_("2026-12-20T18:00")
+check("check: the first time the PC is on in days", mailer.check_due(c, dt.datetime(2026, 12, 25, 14, 0)))
+at_("2026-12-25T13:50")
+check("check: not again right away", not mailer.check_due(c, dt.datetime(2026, 12, 25, 14, 0)) and mailer.check_due(c, dt.datetime(2026, 12, 25, 14, 20)))
+check("check: not in the middle of the night", not mailer.check_due(c, dt.datetime(2026, 12, 26, 0, 30)) and mailer.check_due(c, dt.datetime(2026, 12, 26, 6, 0)))
+at_("2027-03-01T10:00")
+check("check: a clock that was wrong doesn't stop it", mailer.check_due(c, dt.datetime(2026, 12, 26, 14, 0)))
+
+# Not waiting for files: it goes on its day with what's there, and says who's behind
+store.save_settings(c, {"report_last_sent": "2026-12", "progress_last_sent": "2026-12-25"})
+c.execute("DELETE FROM report_log"); c.commit()
+real_login, mailer._login = mailer._login, lambda *a: None
+FakeSMTP.sent.clear()
+day = dt.date(2027, 2, 16)
+store.save_settings(c, {"report_last_sent": "2027-01"})
+store.create_transaction(c, {"account_id": chase, "date": "2027-02-03", "payee": "Target", "amount": -1200})
+check("waiting is on unless turned off", mailer.auto_status(c, day)["wait"] and mailer.progress_status(c, day)["state"] == "waiting")
+mailer.set_auto(c, True, db, 5, "15,25", wait=False)
+mailer.run_auto(c, day, smtp=FakeSMTP)
+body = FakeSMTP.sent[0].get_body(("plain",)).get_content() if FakeSMTP.sent else ""
+check("not waiting: it goes the day after its day, and says who's behind", len(FakeSMTP.sent) == 1 and "Not every account is up to date: " in body and "Chase Sapphire" in body, body[:200])
+mailer.run_auto(c, day, smtp=FakeSMTP)
+check("not waiting: still only once", len(FakeSMTP.sent) == 1)
+check("not waiting: nothing brought in for the month, nothing to send", mailer.progress_status(c, dt.date(2027, 3, 15))["state"] == "empty")
+mailer.set_auto(c, True, db)
+check("other changes leave it as it was", not mailer.auto_status(c, day)["wait"])
+mailer.set_auto(c, True, db, wait=True)
+mailer._login = real_login
+store.save_settings(c, {"auto_send_claim": dt.datetime.now().isoformat()})
+check("two checks at once: the second leaves it alone", mailer.run_auto(c, dt.date(2026, 12, 26), smtp=FakeSMTP) == "already checking")
+store.save_settings(c, {"auto_send_claim": (dt.datetime.now() - dt.timedelta(hours=1)).isoformat()})
+check("a check that was cut off doesn't block the next", mailer.run_auto(c, dt.date(2026, 12, 26), smtp=FakeSMTP) != "already checking"
+      and not store.get_settings(c)["auto_send_claim"])
+mailer.set_auto(c, False, db)
+check("check: not when it's off", not mailer.check_due(c, dt.datetime(2026, 12, 26, 10, 0)))
+
 # The .eml draft is unchanged
 check(".eml draft is still marked unsent", b"X-Unsent: 1" in report.eml(report.data(c, "2026-11"), "a@b.com"))
 
@@ -198,6 +283,7 @@ root = ET.fromstring(xml.split("?>", 1)[1])
 ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
 args = root.find(".//t:Arguments", ns).text
 check("task runs --send-report on this database", "--send-report" in args and r'"C:\Some Folder\finance.db"' in args, args)
+check("task looks every half hour from 6am", (root.find(".//t:Interval", ns).text, root.find(".//t:Duration", ns).text, root.find(".//t:StartBoundary", ns).text[11:]) == ("PT30M", "PT18H", "06:00:00"))
 check("task catches up after the PC was off", root.find(".//t:StartWhenAvailable", ns).text == "true")
 
 # Google sign-in, against a fake Google

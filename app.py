@@ -298,6 +298,12 @@ def put_share(conn, q, body):
     return {"ok": True}
 
 
+@route("PUT", r"/api/recurring/amount")
+def put_recurring_amount(conn, q, body):
+    insights.save_amount(conn, body.get("key"), body.get("cents"))
+    return {"ok": True}
+
+
 @route("POST", r"/api/transactions/(\d+)/recurring")
 def repeats(conn, q, body, tid):
     return {"key": insights.mark_transaction(conn, int(tid), body.get("cadence"))}
@@ -360,6 +366,12 @@ def put_card_cycle(conn, q, body, aid):
     return {"ok": True}
 
 
+@route("PUT", r"/api/cards/(\d+)/due")
+def put_card_due(conn, q, body, aid):
+    insights.save_card_due(conn, int(aid), (body or {}).get("amount"))
+    return {"ok": True}
+
+
 @route("DELETE", r"/api/cards/(\d+)/cycle")
 def del_card_cycle(conn, q, body, aid):
     insights.forget_card_cycle(conn, int(aid))
@@ -382,6 +394,11 @@ def post_statement(conn, q, body):
 def del_statement(conn, q, body, sid):
     insights.delete_statement(conn, int(sid))
     return {"ok": True}
+
+
+@route("GET", r"/api/transactions/(\d+)/rules")
+def get_transaction_rules(conn, q, body, tid):
+    return {"rules": store.transaction_rules(conn, int(tid))}
 
 
 @route("GET", r"/api/transactions/(\d+)/transfer-match")
@@ -472,6 +489,11 @@ def delete_checklist_item(conn, q, body, iid):
 @route("PUT", r"/api/categories/(\d+)/fund")
 def put_fund(conn, q, body, cid):
     return store.save_fund(conn, int(cid), body or {})
+
+
+@route("PUT", r"/api/fund-months")
+def put_fund_month(conn, q, body):
+    return store.save_fund_month(conn, body or {})
 
 
 @route("POST", r"/api/fund-extras")
@@ -750,7 +772,7 @@ def report_auto(conn, q, body):
 
 @route("PUT", r"/api/report/auto")
 def report_auto_set(conn, q, body):
-    mailer.set_auto(conn, bool(body.get("enabled")), CONFIG["db"], body.get("day"), body.get("progress_days"), body.get("start"))
+    mailer.set_auto(conn, bool(body.get("enabled")), CONFIG["db"], body.get("day"), body.get("progress_days"), body.get("start"), body.get("wait"))
     return mailer.auto_status(conn)
 
 
@@ -807,7 +829,7 @@ def report_preview(conn, q, body):
 def report_eml(conn, q, body):
     d = report.data(conn, body.get("month"))
     to = body.get("to")
-    if to is not None:
+    if to and not (store.get_settings(conn).get("report_to") or "").strip():
         store.save_settings(conn, {"report_to": to})
     return Raw(report.eml(d, to or store.get_settings(conn).get("report_to"), body.get("note") or ""),
                "message/rfc822", f"Spending report {d['label']}.eml")
@@ -1051,6 +1073,17 @@ def open_data():
         conn.close()
 
 
+def reports_due():
+    """The task runs every half hour: stop here when the open app has just checked, before touching the data."""
+    conn = store.connect(CONFIG["db"])
+    try:
+        return mailer.check_due(conn, every=mailer.CHECK_EVERY - 5)
+    except sqlite3.Error:
+        return True  # not set up yet; open_data() sees to it
+    finally:
+        conn.close()
+
+
 def main():
     global SERVER
     p = argparse.ArgumentParser(description="Wealthwright personal finance tracker")
@@ -1102,10 +1135,15 @@ def main():
             mailer._cred_delete(target)
     Path(CONFIG["db"]).parent.mkdir(parents=True, exist_ok=True)
     if args.send_report and not (args.demo or args.new_user):
+        if not reports_due():
+            return
         open_data()
         conn = store.connect(CONFIG["db"])
         try:
-            print(mailer.run_auto(conn))
+            before = store.get_settings(conn).get("auto_send_last_run") or ""
+            result = mailer.run_auto(conn)
+            if json.dumps(result) not in before:  # every half hour: only what's new goes in the log
+                print(result)
         finally:
             conn.close()
         return
@@ -1137,6 +1175,7 @@ def main():
     stop = threading.Event()
     if not (args.demo or args.new_user):
         threading.Thread(target=backups.keep_going, args=(CONFIG["db"], stop), daemon=True).start()
+        threading.Thread(target=mailer.keep_going, args=(CONFIG["db"], stop), daemon=True).start()
         threading.Thread(target=updates.keep_going, args=(CONFIG["db"], stop), daemon=True).start()
     try:
         SERVER.serve_forever()

@@ -281,6 +281,11 @@ td.txn-cat button.link { text-align: left; }
 .checklist .ck-give input { width: 70px; }
 .checklist .ck-give select { width: auto; max-width: 100%; }
 tr.flash td { animation: flash 1.6s ease-out; }
+@keyframes spin { to { transform: rotate(1turn); } }
+button.busy { cursor: progress; opacity: .85; }
+button.busy::before { content: ''; display: inline-block; width: .8em; height: .8em; margin-right: 7px; vertical-align: -.1em;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+@media (prefers-reduced-motion: reduce) { button.busy::before { animation-duration: 3s; } }
 @keyframes flash { from { background: color-mix(in srgb, var(--accent) 28%, transparent); } to { background: transparent; } }
 .txn-note { font-size: 12px; color: var(--text); padding: 1px 7px; max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .txn-note::before { content: "✎ "; color: var(--muted); }

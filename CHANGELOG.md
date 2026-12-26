@@ -1,5 +1,32 @@
 # What's new
 
+## 0.10.15
+
+**Savings buckets**
+
+- **Fixed: a bucket's balance could be too high.** Purchases that were imported after you typed a bucket's balance, but dated before it, never came off. They do now. This can't correct a balance that's already off, so compare yours with your bank once: on Budget, click **Match my bank…** or any bucket's balance, and type what your bank shows. Past months keep their numbers.
+- **Put in a different amount than planned?** Click the amount under **Put in**, or **Change amounts…**, and type what really went in, for that month or from now on.
+- **Moved…** now asks how much you moved. Any difference from what you spent carries over to the next move.
+
+**Emailed reports**
+
+- **They go out sooner.** A report goes out on its day while your PC is on, or within about half an hour of it next being on, instead of waiting for 6pm.
+- **See what was sent and what wasn't.** Reports → Emailed report lists each report: when it was due, when it went and to whom, or why it didn't.
+- **You choose whether they wait.** Untick **Wait until every account's files are in** to send reports on their day with what's there. The email says which accounts are behind.
+- Sending a report by hand no longer changes who the automatic ones go to.
+
+**Cash flow and Recurring**
+
+- **Type what a card says is due.** On Cash flow, **Amount due…** on a card uses the exact figure from the card's website for that statement. Amounts Wealthwright worked out itself now say "about".
+- **Better card payments.** The due date is guessed from the day you pay every month, extra payments come off the statement, and a statement counts as paid once its due date has passed.
+- **Regular giving is included.** If a Checklist item works out a percent of your income, Cash flow takes it out too: what's to give now, then the day after each paycheck.
+- **Set what a bill is from now on** with **Change…** on Recurring, or **Change amount…** on Cash flow.
+
+**Everything else**
+
+- A transaction's window shows which rule matches it, with a link to edit that rule.
+- Buttons show a spinner while they're working, and saving a rule is much faster.
+
 ## 0.10.14
 
 - **Know how much to give.** A Checklist item can now work out a percent of your income since the last time you gave, for tithing or other regular giving. On the Checklist, click **Edit list**, then under the item set **Work out an amount** to a percent and the category your giving goes in. The note shows the amount, and links to the income it counts. It starts over once your next gift is imported and categorized.

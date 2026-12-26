@@ -99,6 +99,36 @@ store.save_settings(dc, {"forecast_account": str(f["accounts"][1]["id"]), "forec
 f2 = insights.forecast(dc)
 check("forecast: the account and warning you chose", f2["account_id"] == f["accounts"][1]["id"] and f2["floor"] == 50000)
 
+# Giving a percent of income (the demo's checklist has 10% to Giving)
+store.save_settings(dc, {"forecast_account": ""})
+g_auto = dc.execute("SELECT auto FROM checklist_items WHERE auto LIKE 'give:%'").fetchone()[0]
+g_cat = int(g_auto.split(":")[1])
+chk_id = f["account_id"]
+dc.execute("INSERT INTO transactions(account_id,date,original_date,payee,original_description,amount,category_id,dedupe_key) VALUES (?,?,?,?,?,?,?,?)",
+           (chk_id, today.isoformat(), today.isoformat(), "SIDE JOB", "SIDE JOB", 77700, next(i["category_id"] for i in insights.find(dc)["items"] if i["group"] == "income"), "side1"))
+dc.commit()
+fg = insights.forecast(dc)
+gives = [e for e in fg["events"] if e.get("give")]
+due_now = store._to_give(dc, g_auto)["amount"]
+tomorrow = (today + dt.timedelta(days=1)).isoformat()
+check("giving: what's to give now goes out tomorrow", due_now >= 7770 and [e["amount"] for e in gives if e["give"].get("since")] == [-due_now]
+      and next(e for e in gives if e["give"].get("since"))["date"] == tomorrow, (due_now, gives[:2]))
+pay_ = [e for e in fg["events"] if e.get("key") and e["amount"] > 0]
+later = [e for e in gives if e["give"].get("from")]
+check("giving: then 10% the day after each paycheck", later and all(abs(-e["amount"] - e["give"]["income"] / 10) <= 0.5 for e in later)
+      and all(any((dt.date.fromisoformat(p["date"]) + dt.timedelta(days=1)).isoformat() == e["date"] for p in pay_) for e in later), (later, pay_))
+dc.execute("INSERT INTO transactions(account_id,date,original_date,payee,original_description,amount,category_id,dedupe_key) VALUES (?,?,?,?,?,?,?,?)",
+           (chk_id, tomorrow, tomorrow, "GIVEN", "GIVEN", -due_now, g_cat, "give1"))
+dc.commit()
+check("giving: gone once the payment is in", not [e for e in insights.forecast(dc, today=today + dt.timedelta(days=1))["events"] if e.get("give", {}).get("since")])
+dc.execute("DELETE FROM transactions WHERE dedupe_key IN ('side1', 'give1')")
+dc.commit()
+check("giving: only on the account it's paid from", not [e for e in insights.forecast(dc, f["accounts"][1]["id"])["events"] if e.get("give")])
+dc.execute("UPDATE checklist_items SET auto=NULL WHERE auto=?", (g_auto,)); dc.commit()
+f0 = insights.forecast(dc)
+check("giving: nothing without a checklist item for it", not [e for e in f0["events"] if e.get("give")] and f0["giving"] == [])
+dc.execute("UPDATE checklist_items SET auto=? WHERE text LIKE 'Give %'", (g_auto,)); dc.commit()
+
 rv = insights.review(dc)
 by = {(i["kind"], i.get("payee") or i["recurring"]["name"]): i for i in rv["items"]}
 hammer = by.get(("large", "Hammer & Hue Hardware"))
@@ -471,8 +501,8 @@ insights.save_card_cycle(k, cc, {"close_day": 10, "due_day": 5, "pay_from": chk}
 f = insights.forecast(k, chk, 90, today=dt.date(2026, 6, 20))
 cards_ = {x["name"]: x for x in f["cards"]}
 ev = [e for e in f["events"] if e.get("card_id") == cc]
-check("card: the closed statement is due on its date, exactly", ev and ev[0]["date"] == "2026-07-05" and ev[0]["amount"] == -50000
-      and not ev[0]["guess"], ev[:1])
+check("card: the closed statement is due on its date, worked out from the charges", ev and ev[0]["date"] == "2026-07-05"
+      and ev[0]["amount"] == -50000 and ev[0]["guess"], ev[:1])
 check("card: the open statement is an estimate", len(ev) >= 2 and ev[1]["date"] == "2026-08-05" and ev[1]["guess"] and ev[1]["so_far"] == 10000, ev[1:2])
 check("card: the panel shows the last statement and the open one",
       cards_["Card"]["last"]["amount"] == 50000 and cards_["Card"]["current"]["so_far"] == 10000)
@@ -496,6 +526,59 @@ expect_error("card dates: paid from checking or savings", lambda: insights.save_
 insights.forget_card_cycle(k, cc)
 g = insights.card_cycle(k, cc, today=dt.date(2026, 7, 8))
 check("card dates: guessed from payments when there's no statement", g["due_day"] in (1, 2, 3) and g["pay_from"] == chk and not g["saved"], g)
+
+# ---- an autopay on the 11th, with extra payments through the month
+check("usual payment day: the one that repeats, not the middle", insights._usual_day(
+    ["2026-07-11", "2026-07-31", "2026-08-07", "2026-08-14", "2026-08-28", "2026-09-04", "2026-09-11", "2026-09-21", "2026-09-25",
+     "2026-10-03", "2026-10-11", "2026-11-01", "2026-11-10", "2026-11-14", "2026-11-27", "2026-12-11", "2026-12-17", "2026-12-23"]) == 11)
+check("usual payment day: a weekend doesn't move it", insights._usual_day(["2026-08-21", "2026-09-22", "2026-10-22", "2026-11-23"]) == 22)
+xc = store.save_account(k, {"name": "Extra card", "type": "credit_card"})
+xk = store.save_account(k, {"name": "Extra checking", "type": "checking"})
+kt(xc, "2026-10-20", "Shop", -100000)                    # Oct 17 - Nov 16: $1,000, due Dec 11
+kt(xc, "2026-11-20", "Shop", -80000)                     # Nov 17 - Dec 16: $800, due Jan 11
+kt(xc, "2026-12-18", "Shop", -5000)                      # Dec 17 -: $50 so far
+k.commit()
+insights.save_card_cycle(k, xc, {"close_day": 16, "due_day": 11, "pay_from": xk})
+day_ = dt.date(2026, 12, 26)
+xplan = lambda: next(p for p in insights.card_plans(k, day_, dt.date(2027, 2, 20), []) if p["account_id"] == xc)
+xdue = lambda: {e["late"] if e.get("late") else e["date"]: -e["amount"] for e in xplan()["events"]}
+store.set_balance(k, xk, "2026-12-05", 500000)
+day_ = dt.date(2026, 12, 14)
+check("card: due, and the paying account's data stops before it: still expected", "2026-12-11" in xdue(), xdue())
+store.set_balance(k, xk, "2026-12-14", 500000)
+check("card: due, and the paying account's data is past it: taken as paid", "2026-12-11" not in xdue() and xplan()["last"]["assumed"], xplan()["last"])
+day_ = dt.date(2026, 12, 26)
+check("card: the next statement is still due", xdue()["2027-01-11"] == 80000, xdue())
+store.set_balance(k, xc, "2026-12-26", 65000)            # $200 of extra payments came off the closed statement
+check("card: extra payments before the close come off it", xdue()["2027-01-11"] == 60000 and xplan()["current"]["so_far"] == 5000, xplan())
+store.set_balance(k, xc, "2026-12-26", 3000)             # everything closed is paid, and $20 of what's open
+check("card: paid ahead: only what's still owed is left", "2027-01-11" not in xdue() and xplan()["last"]["settled"]
+      and xplan()["current"]["so_far"] == 3000, xplan())
+store.set_balance(k, xc, "2026-12-26", 90000)            # more owed than charged (pending charges): the charges stand
+check("card: a higher balance doesn't add to a statement", xdue()["2027-01-11"] == 80000, xdue())
+
+# What the bank says is due, typed in
+kt(xc, "2026-12-20", "Payment thank you", 20000, "Transfer")
+k.commit()
+check("amount due: worked out until it's typed", xdue()["2027-01-11"] == 60000 and not xplan()["last"]["exact"], xdue())
+insights.save_card_due(k, xc, 68500, today=day_)
+lp = xplan()["last"]
+check("amount due: as typed, with what was already paid left alone", xdue()["2027-01-11"] == 68500 and lp["exact"] and lp["typed"] == "2026-12-26"
+      and lp["amount"] == 88500, (xdue(), lp))
+check("amount due: the open statement isn't touched", not xplan()["current"]["typed"])
+kt(xc, "2026-12-28", "Payment thank you", 10000, "Transfer")
+k.commit()
+day_ = dt.date(2026, 12, 29)
+check("amount due: a later payment comes off it", xdue()["2027-01-11"] == 58500, xdue())
+day_ = dt.date(2027, 1, 20)
+check("amount due: not carried to the next statement", xplan()["last"]["close"] == "2027-01-16" and not xplan()["last"]["typed"], xplan()["last"])
+day_ = dt.date(2026, 12, 29)
+insights.save_card_due(k, xc, 0, today=dt.date(2026, 12, 28))
+check("amount due: nothing left", "2027-01-11" not in xdue() and xplan()["last"]["settled"], xdue())
+insights.save_card_due(k, xc, None)
+check("amount due: back to working it out", xdue()["2027-01-11"] == 50000 and not xplan()["last"]["typed"], xdue())
+expect_error("amount due: only for a card", lambda: insights.save_card_due(k, xk, 100))
+expect_error("amount due: not below zero", lambda: insights.save_card_due(k, xc, -1))
 
 # ---- one payee, two fixed amounts every month: two bills
 store.init(str(tmp / "split.db"))
@@ -559,6 +642,25 @@ insights.save_share(sp, k75, cents=2000)
 check("share: a fixed amount", mine()["mine"] == -2000 and mine()["share"] == {"cents": 2000})
 insights.save_share(sp, k75, cents=99999)
 check("share: never more than the bill", mine()["mine"] == -7500)
+insights.save_share(sp, k75)
+insights.save_amount(sp, k75, 11782)
+r_ = mine()
+check("amount: what you typed is used, not the past ones", (r_["usual"], r_["mine"], r_["varies"], r_["past"]["usual"]) == (-11782, -11782, False, -7500), r_)
+check("amount: the forecast uses it", any(e["amount"] == -11782 for e in insights.forecast(sp, sa, 30, today=day)["events"]))
+insights.save_share(sp, k75, pct=50)
+check("amount: your share is of the new amount", mine()["mine"] == -5891, mine()["mine"])
+def with_later(cad, *later):
+    r = {"usual": -5000, "varies": True, "cadence": cad, "history": [{"date": "2026-01-05", "amount": -4000}] +
+         [{"date": f"2026-{m:02d}-05", "amount": a} for m, a in enumerate(later, 3)]}
+    insights._apply_amount(r, {"cents": 11782, "since": "2026-02-01"})
+    return r["usual"]
+check("amount: kept while later charges agree or still vary", with_later("month", -11782, -11782, -11782) == with_later("month", -9000, -11000, -12000)
+      == with_later("month", -13000, -13000) == -11782)
+check("amount: dropped once later charges settle on another", with_later("month", -11782, -13000, -13000, -13000) == -5000 and with_later("year", -13000, -13000) == -5000)
+expect_error("amount: above zero", lambda: insights.save_amount(sp, k75, 0))
+expect_error("amount: needs a bill", lambda: insights.save_amount(sp, "", 100))
+insights.save_amount(sp, k75)
+check("amount: back to the past charges", mine()["usual"] == -7500 and mine()["set"] is None)
 expect_error("share: 1% to 99%", lambda: insights.save_share(sp, k75, pct=100))
 expect_error("share: a positive amount", lambda: insights.save_share(sp, k75, cents=0))
 expect_error("share: needs a bill", lambda: insights.save_share(sp, "", pct=50))

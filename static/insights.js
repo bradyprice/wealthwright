@@ -236,7 +236,8 @@ function billsTab(rec) {
       h('div', { class: 'muted small' }, [r.account, r.category].filter(Boolean).join(' · '))),
     h('td', {}, r.how, r.days ? h('div', { class: 'muted small' }, `the ${r.days.map(ordinal).join(' and ')}`) : null),
     h('td', { class: 'num' }, r.varies ? h('span', { class: 'muted small' }, 'about ') : null, money(-r.usual),
-      r.share ? h('div', { class: 'muted small' }, `your share ${money(-r.mine)}`) : null),
+      r.share ? h('div', { class: 'muted small' }, `your share ${money(-r.mine)}`) : null,
+      h('div', { class: 'small' }, r.set ? h('span', { class: 'muted' }, 'set by you · ') : null, btn('Change…', () => amountModal(r), 'link'))),
     h('td', { class: 'nowrap' }, dayLabel(r.next)),
     h('td', { class: 'num' }, h('b', {}, money(yearly(r), true)),
       r.share ? h('div', { class: 'muted small' }, `of ${money(-r.usual * r.per_year, true)}`) : null,
@@ -256,6 +257,31 @@ function billsTab(rec) {
         h('th', { class: 'num' }, 'A year'), h('th'))),
       h('tbody', {}, rows))),
   ];
+}
+
+/** What a bill (or a paycheck) is from now on, when its past charges don't say. */
+function amountModal(r) {
+  const last = Math.abs(r.history[r.history.length - 1].amount), past = Math.abs(r.past.usual);
+  const amt = h('input', { type: 'text', inputmode: 'decimal', value: dollars(r.set ? r.set.cents : last) });
+  const note = h('p', { class: 'muted small full', style: 'margin:0' });
+  const paint = () => { const c = toCents(amt.value); note.textContent = c > 0 ? `${money(c * r.per_year, true)} a year.` : ''; };
+  amt.addEventListener('input', paint);
+  paint();
+  const save = async (cents, msg) => {
+    try { await api('PUT', '/api/recurring/amount', { key: r.key, cents }); close(); toast(msg); render(); } catch (e) { fail(e); }
+  };
+  const close = modal(`${r.name}: amount from now on`, h('div', { class: 'form' },
+    h('p', { class: 'muted small full', style: 'margin-top:0' },
+      `The last one was ${money(last)}. Going by the past ones, it’s ${r.past.varies ? 'about ' : ''}${money(past)}. What you type is used on both tabs instead, until its charges settle on a different amount. Past transactions don’t change.`),
+    field('Each time', amt, 'full'), note), [
+    r.set ? h('button', { class: 'left', onclick: () => save(null, 'Going by its past charges again.') }, 'Go by past charges') : null,
+    btn('Cancel', () => close()),
+    btn('Save', () => {
+      const cents = toCents(amt.value);
+      if (!(cents > 0)) return fail('Type what it is each time.');
+      return save(cents, `${r.name} is ${money(cents)} from now on.`);
+    }, 'primary')]);
+  amt.select();
 }
 
 /** Your part of a bill you split with someone: a percentage or a fixed amount each time. */
@@ -324,7 +350,9 @@ function cardsCard(F) {
         where ? h('div', { class: 'muted small' }, where) : null),
       last ? h('div', {}, h('div', { class: 'muted small' }, `Last statement, closed ${dayLabel(last.close)}`),
         h('div', { class: 'num-l' }, money(last.amount)),
-        h('div', { class: 'small ' + (last.settled ? 'pos' : last.due < state.today ? 'neg' : '') }, last.settled ? '✓ Paid' : `${money(last.left)} still to pay, due ${dayLabel(last.due)}`)) : h('div'),
+        h('div', { class: 'small ' + (last.settled ? 'pos' : last.due < state.today ? 'neg' : '') }, last.assumed ? '✓ Counted as paid when it was due' : last.settled ? '✓ Paid' : `${last.exact ? '' : 'About '}${money(last.left)} still to pay, due ${dayLabel(last.due)}`),
+        last.assumed ? null : h('div', { class: 'small muted' }, last.typed ? `You typed it ${dayLabel(last.typed)} · ` : null,
+          btn(last.typed ? 'Change…' : 'Amount due…', () => cardDueModal(c.account_id, c.name, last), 'link'))) : h('div'),
       cur ? h('div', {}, h('div', { class: 'muted small' }, `Open now, ${dayLabel(cur.start)} to ${dayLabel(cur.close)}`),
         h('div', { class: 'num-l' }, money(cur.so_far), h('span', { class: 'muted small' }, ' so far')),
         h('div', { class: 'small' }, `${cur.exact ? '' : 'About '}${money(cur.amount)} due ${dayLabel(cur.due)}`,
@@ -332,8 +360,28 @@ function cardsCard(F) {
       dates);
   });
   return h('div', { class: 'card', style: 'margin-bottom:14px' }, h('h2', {}, 'Credit cards'),
-    h('p', { class: 'muted small', style: 'margin-top:-4px' }, 'Paid in full each month: a payment is what was charged while its statement was open, due on its due date. Until the statement closes, it’s an estimate from what’s been charged so far, the card’s bills and its usual spending.'),
+    h('p', { class: 'muted small', style: 'margin-top:-4px' }, 'Paid in full each month: a payment is what was charged while its statement was open, due on its due date. A closed statement you haven’t imported is worked out from your transactions, so it can be a little off: Amount due… takes the exact figure from the card’s website. Until a statement closes, it’s an estimate from what’s been charged so far (less any extra payments), the card’s bills and its usual spending. Once a due date has passed, that statement counts as paid.'),
     rows);
+}
+
+/** What the card's bank says is left to pay on the last statement, instead of what Wealthwright works out. */
+function cardDueModal(cardId, name, s) {
+  const amount = h('input', { class: 'money', inputmode: 'decimal', value: dollars(s.left), 'aria-label': 'Left to pay' });
+  const save = async (v, said) => {
+    try { await api('PUT', `/api/cards/${cardId}/due`, { amount: v }); close(); toast(said); render(); } catch (e) { fail(e); }
+  };
+  const close = modal(`${name}: amount due ${dayLabel(s.due)}`, h('div', {},
+    h('p', { style: 'margin-top:0' }, 'Type what the card’s website says is left to pay on this statement right now. It’s often called the remaining statement balance, not the total balance.'),
+    field('Left to pay', amount),
+    h('p', { class: 'muted small', style: 'margin-bottom:0' }, 'It’s used for this statement only. Payments dated after today come off it; anything you’ve already paid should be out of it.')), [
+    s.typed ? h('button', { class: 'left', onclick: () => save(null, 'Back to what Wealthwright works out.') }, 'Work it out instead') : null,
+    btn('Cancel', () => close()),
+    btn('Save', () => {
+      const v = toCents(amount.value);
+      if (v == null || v < 0) { amount.focus(); return toast('Enter an amount of zero or more.'); }
+      return save(v, 'Saved.');
+    }, 'primary')]);
+  amount.focus(); amount.select();
 }
 
 /** When a card's statement closes, when it's due, and which account pays it. */
@@ -458,11 +506,16 @@ function forecastCard(F, byKey = new Map()) {
             h('div', { class: 'muted small' }, [r && r.how,
               e.card_id ? `statement ${dayLabel(e.period[0])} to ${dayLabel(e.period[1])}` : null,
               e.card_id && e.open ? (!e.so_far ? 'an estimate' : e.expected ? `${money(e.so_far)} so far, about ${money(e.expected)} more` : 'still open') : null,
-              e.late ? `was due ${dayLabel(e.late)}, not in yet` : null].filter(Boolean).join(' · '))),
+              e.card_id && !e.open ? (e.typed ? `you typed it ${dayLabel(e.typed)}` : e.guess ? 'worked out from your transactions' : 'from its statement') : null,
+              e.give ? `${e.give.pct}% of ${money(e.give.income)} ${e.give.since ? `income since ${dayLabel(e.give.since)}, until the payment comes in` : `from ${e.give.from.join(' and ')}`}` : null,
+              e.late ? `was due ${dayLabel(e.late)}, not in yet` : null].filter(Boolean).join(' · '),
+            r ? [' · ', btn('Change amount…', () => amountModal(r), 'link')] : null,
+            e.card_id && !e.open ? [' · ', btn('Amount due…', () => cardDueModal(e.card_id, e.name.replace(/ payment$/, ''), { left: e.left, due: e.late || e.date, typed: e.typed }), 'link')] : null)),
           h('div', { class: 'num' }, e.guess ? h('span', { class: 'muted small' }, 'about ') : null,
             h('span', { class: e.amount > 0 ? 'pos' : '' }, (e.amount > 0 ? '+' : '') + money(e.amount))),
           h('div', { class: 'num small' + (bal < floor ? ' neg' : ' muted'), title: 'Balance after' }, money(bal, true)),
           h('div', { class: 'num' }, e.card_id ? btn('Dates…', () => cardDatesModal(e.card_id), 'link')
+            : e.give ? h('a', { class: 'small', href: '#/checklist', title: 'The percent and category are set on the checklist, under Edit list' }, 'Checklist')
             : btn('Not recurring', () => setRecurring(e.key, 'not', e.name), 'link'))));
       }
     }
@@ -478,6 +531,7 @@ function forecastCard(F, byKey = new Map()) {
     tileBox, wrap,
     h('p', { class: 'small muted', style: 'margin:6px 0 0' }, `Starts from ${name}’s balance on ${dayLabel(F.as_of)} and adds what’s listed below. `
       + 'Bills that vary, like power and water, use the same month last year; a card payment is its statement (below). '
+      + (F.giving || []).map((g) => `${g.category} is ${g.pct}% of income, taken out the day after it comes in. `).join('')
       + (F.daily_other ? `Everything else comes to about ${money(F.daily_other)} a day, also included.` : '')));
   onResize(wrap, paintAll);
   return [card, listCard];

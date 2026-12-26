@@ -608,7 +608,7 @@ const SETUP = {
     start.value = st.state === 'scheduled' ? 'now' : 'next';
     const fresh = !st.enabled && st.state !== 'sent';  // asks which month to begin with, so nothing goes out by surprise tonight
     const first = h('span', { class: 'muted small' });
-    const firstNote = () => { first.textContent = start.value === 'next' ? `Goes out on or after the ${ordinal(Number(day.value))} of the month after.` : `Goes out at 6pm on or after the ${ordinal(Number(day.value))}, which could be today.`; };
+    const firstNote = () => { first.textContent = start.value === 'next' ? `Goes out on or after the ${ordinal(Number(day.value))} of the month after.` : `Goes out on or after the ${ordinal(Number(day.value))}, which could be today.`; };
     start.addEventListener('change', firstNote);
     day.addEventListener('change', firstNote);
     firstNote();
@@ -638,7 +638,7 @@ const SETUP = {
           h('div', { class: 'card form', style: 'margin-bottom:14px' }, h('b', { class: 'full' }, '3. When should it go out?'),
             field('Each month, on or after the', day), field('Also send how the month is going so far', mid),
             fresh ? field('First report', start) : null, fresh ? h('div', { style: 'align-self:end; padding-bottom:8px' }, first) : null,
-            h('p', { class: 'muted small full', style: 'margin:0' }, 'It waits until you’ve brought in every account’s files for the month, so nobody gets half a month. Windows checks at 6pm each day, or when this PC is next on; Wealthwright doesn’t need to be open.')),
+            h('p', { class: 'muted small full', style: 'margin:0' }, 'It waits until you’ve brought in every account’s files for the month, so nobody gets half a month. It goes while this PC is on, or as soon as it’s on after that; Wealthwright doesn’t need to be open.')),
           ...[look(), h('p', {}, st.enabled ? h('b', {}, 'Automatic reports are on. Next saves your changes.') : ['Click ', h('b', {}, 'Next'), ' to turn it on.'])].filter(Boolean));
       } else if (choice === 'self') {
         panel.replaceChildren(...[toCard(''), h('p', {}, 'Once a month, click ', h('b', {}, 'Email report…'), ' on the Budget page. It makes an email draft with the report inside: open it, check it, and send it from your own mail app.'), look()].filter(Boolean));

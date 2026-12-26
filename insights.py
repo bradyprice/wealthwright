@@ -3,7 +3,7 @@ stretch of dates, and checking accounts against their statements.
 
 Everything here is worked out from the transactions each time it's asked for. What's kept is only what you
 said: recurring_marks ("not recurring", or how often something repeats), recurring_shares (your part of a shared
-bill), review_seen (what you've looked at), review_expected (payees not to flag) and statements (balances to check against). All amounts are integer cents.
+bill), recurring_amounts (what a bill is from now on), review_seen (what you've looked at), review_expected (payees not to flag) and statements (balances to check against). All amounts are integer cents.
 """
 import datetime as dt
 import re
@@ -108,6 +108,32 @@ def save_share(conn, key, pct=None, cents=None):
     else:
         conn.execute("DELETE FROM recurring_shares WHERE key=?", (key,))
     conn.commit()
+
+
+def save_amount(conn, key, cents=None):
+    """What a bill is each time from now on, instead of what its past charges suggest. None: back to those."""
+    key = str(key or "")
+    if not key:
+        raise UserError("Pick a bill.")
+    if cents is None:
+        conn.execute("DELETE FROM recurring_amounts WHERE key=?", (key,))
+    elif not isinstance(cents, int) or isinstance(cents, bool) or cents <= 0:
+        raise UserError("Type what it is each time.")
+    else:
+        conn.execute("INSERT OR REPLACE INTO recurring_amounts(key, cents, since) VALUES (?,?,?)", (key, cents, store.today()))
+    conn.commit()
+
+
+def _apply_amount(r, s):
+    """r['set']: the amount you typed, used until its charges since then settle on a different one."""
+    r["set"], r["past"] = None, {"usual": r["usual"], "varies": r["varies"]}
+    if not s:
+        return
+    new = [h["amount"] for h in r["history"] if h["date"] > s["since"]][-(2 if r["cadence"] in SELDOM else 3):]
+    if len(new) >= (2 if r["cadence"] in SELDOM else 3) and _same(new) and not _same([new[-1], s["cents"]]):
+        return
+    r["set"], r["varies"] = {"cents": s["cents"], "since": s["since"]}, False
+    r["usual"] = s["cents"] * (-1 if r["usual"] < 0 else 1)
 
 
 def _apply_share(r, s):
@@ -260,6 +286,7 @@ def find(conn, today=None):
     today = today or _today()
     said = marks(conn)
     shares = {r["key"]: dict(r) for r in conn.execute("SELECT * FROM recurring_shares")}
+    amounts = {r["key"]: dict(r) for r in conn.execute("SELECT * FROM recurring_amounts")}
     items, ignored = [], []
     for key, ts in _groups(conn, today).items():
         found = []
@@ -279,6 +306,7 @@ def find(conn, today=None):
             if s and s["status"] == "not":
                 ignored.append({"key": r["key"], "name": r["name"], "account": r["account"]})
                 continue
+            _apply_amount(r, amounts.get(r["key"]))
             _apply_share(r, shares.get(r["key"]))
             items.append(r)
     items.sort(key=lambda r: r["next"])
@@ -293,6 +321,24 @@ def forecast_accounts(conn):
                                                        AND t.date >= date('now', '-90 days')) AS recent
                                                FROM accounts a WHERE a.closed = 0 AND a.type IN ('checking', 'savings')
                                               ORDER BY a.type = 'checking' DESC, recent DESC, a.id""")]
+
+
+def _giving(conn, account_id, today):
+    """Regular giving worked out on the checklist (a percent of income) that's paid from this account:
+    [{pct, category, ids, amount (to give now), income, since}]."""
+    out, tree = [], store.Tree(conn)
+    for auto in {r[0] for r in conn.execute("SELECT auto FROM checklist_items WHERE auto LIKE 'give:%'")}:
+        cid, pct = store._give_parts(auto) or (None, None)
+        if cid not in tree.cats:
+            continue
+        ids = tree.family(cid)
+        last = conn.execute(f"""SELECT account_id FROM lines WHERE amount < 0 AND date <= ? AND category_id IN ({",".join("?" * len(ids))})
+                                 ORDER BY date DESC LIMIT 1""", (today.isoformat(), *ids)).fetchone()
+        if last and last[0] != account_id:
+            continue
+        g = store._to_give(conn, auto)
+        out.append({"pct": pct, "category": g["category"], "ids": set(ids), "amount": g["amount"], "income": g["income"], "since": g["since"]})
+    return sorted(out, key=lambda g: g["category"])
 
 
 def forecast(conn, account_id=None, days=90, today=None):
@@ -326,7 +372,10 @@ def forecast(conn, account_id=None, days=90, today=None):
     # A card's payment comes from its statement now, so the payments it used to be a recurring item for are left out.
     paid_keys = {k for c in mine for k in c["paid_keys"]}
     paid_ids = {i for c in mine for i in c["paid_ids"]}
-    rec = [r for r in every if r["account_id"] == account_id and r["of"] not in paid_keys]
+    giving = _giving(conn, account_id, today)
+    given = {k for g in giving for k in g["ids"]}  # it follows the income instead of its own past dates
+    rec = [r for r in every if r["account_id"] == account_id and r["of"] not in paid_keys
+           and not (r["category_id"] in given and r["usual"] < 0)]
     by_month = defaultdict(int)  # payee words and month -> total, for bills that vary with the season
     for t in conn.execute("SELECT payee, date, amount FROM transactions WHERE account_id=? AND date >= ?",
                           (account_id, (today - dt.timedelta(days=430)).isoformat())):
@@ -341,10 +390,8 @@ def forecast(conn, account_id=None, days=90, today=None):
                 return last_year, True
         return round(statistics.mean(h["amount"] for h in r["history"][-3:])), True
 
-    events = [e for c in mine for e in c["events"]]
-    for r in rec:
-        d, seen = dt.date.fromisoformat(r["next"]), dt.date.fromisoformat(r["last"])
-        per = 365 / r["per_year"]
+    def coming(r):
+        events, d, per = [], dt.date.fromisoformat(r["next"]), 365 / r["per_year"]
         while d <= end:
             amt, guess = amount_for(r, d)
             if d > today:
@@ -352,13 +399,42 @@ def forecast(conn, account_id=None, days=90, today=None):
             elif (today - d).days <= per / 2:  # due already but not in yet (files come in later): expect it now
                 events.append({"date": (today + dt.timedelta(days=1)).isoformat(), "name": r["name"], "amount": amt,
                                "key": r["key"], "guess": guess, "late": d.isoformat()})
-            seen, d = d, _next(r["cadence"], d, r["days"])
+            d = _next(r["cadence"], d, r["days"])
+        return events
+
+    events = [e for c in mine for e in c["events"]] + [e for r in rec for e in coming(r)]
+    kinds = {c["id"]: c["kind"] for c in conn.execute("SELECT id, kind FROM categories")}
+    if giving:  # what's to give now goes out tomorrow; after that, the day after each paycheck, whichever account it's in
+        tracked = {a["id"] for a in conn.execute("SELECT id FROM accounts WHERE track_spending = 1")}
+        paydays = defaultdict(list)
+        for r in every:
+            if kinds.get(r["category_id"]) == "income" and r["usual"] > 0 and r["account_id"] in tracked:
+                for e in coming(r):
+                    paydays[(dt.date.fromisoformat(e["date"]) + dt.timedelta(days=1)).isoformat()].append(e)
+        for g in giving:
+            part = lambda cents, pct=g["pct"]: -((cents * round(pct * 100) + 5000) // 10000)  # noqa: E731
+            if g["amount"]:
+                events.append({"date": (today + dt.timedelta(days=1)).isoformat(), "name": g["category"], "amount": -g["amount"],
+                               "guess": False, "give": {"pct": g["pct"], "income": g["income"], "since": g["since"]}})
+            for day, es in paydays.items():
+                if day <= end.isoformat():
+                    income = sum(e["amount"] for e in es)
+                    events.append({"date": day, "name": g["category"], "amount": part(income), "guess": any(e["guess"] for e in es),
+                                   "give": {"pct": g["pct"], "income": income, "from": [e["name"] for e in es]}})
     events.sort(key=lambda e: (e["date"], e["amount"]))
     keys = {r["of"] for r in rec} | paid_keys
-    other = conn.execute("SELECT id, payee, amount FROM transactions WHERE account_id=? AND date > ? AND date <= ?",
+    other = conn.execute("SELECT id, payee, amount, category_id FROM transactions WHERE account_id=? AND date > ? AND date <= ?",
                          (account_id, (today - dt.timedelta(days=90)).isoformat(), today.isoformat())).fetchall()
-    out["daily_other"] = round(sum(t["amount"] for t in other
-                                   if t["id"] not in paid_ids and key_of(account_id, t["payee"], t["amount"]) not in keys) / 90)
+    other = [t for t in other if t["id"] not in paid_ids and key_of(account_id, t["payee"], t["amount"]) not in keys]
+    total = sum(t["amount"] for t in other)
+    if giving:  # past giving is out of the average, but income that isn't regular still has its share given
+        ph = ",".join("?" * len(given))
+        total -= conn.execute(f"""SELECT COALESCE(SUM(amount), 0) FROM lines WHERE amount < 0 AND category_id IN ({ph})
+                                   AND transaction_id IN ({",".join(str(t["id"]) for t in other) or "NULL"})""", tuple(given)).fetchone()[0]
+        extra = sum(t["amount"] for t in other if t["amount"] > 0 and kinds.get(t["category_id"]) == "income")
+        total -= sum(extra * g["pct"] / 100 for g in giving)
+    out["daily_other"] = round(total / 90)
+    out["giving"] = [{"pct": g["pct"], "category": g["category"]} for g in giving]
     out["events"] = events
     names = {a["id"]: a["name"] for a in conn.execute("SELECT id, name FROM accounts")}
     out["cards"] = [{k: v for k, v in c.items() if k not in ("events", "paid_keys", "paid_ids")}
@@ -416,6 +492,37 @@ def _card_payments(conn, card_id, since):
     return pays
 
 
+def _usual_day(dates):
+    """The day of the month a card is paid: the one that comes up in the most months, so an autopay on the 11th
+    stands out from extra payments made now and then. A day or two off (weekends) still counts, for less."""
+    days = [int(d[8:]) for d in dates]
+    middle = statistics.median(days)
+
+    def score(day):
+        best = defaultdict(float)
+        for d, n in zip(dates, days):
+            off = min(abs(n - day), 30 - abs(n - day))
+            best[d[:7]] = max(best[d[:7]], {0: 1, 1: 0.5, 2: 0.25}.get(off, 0))
+        return sum(best.values())
+    return max(set(days), key=lambda day: (score(day), -abs(day - middle), -day))
+
+
+def _known_through(conn, account_id):
+    """The last day an account's balance or transactions reach."""
+    return conn.execute("""SELECT MAX(d) FROM (SELECT MAX(date) AS d FROM balances WHERE account_id=?
+                                               UNION ALL SELECT MAX(original_date) FROM transactions WHERE account_id=?)""",
+                        (account_id, account_id)).fetchone()[0]
+
+
+def _owed(conn, card_id):
+    """What's owed on a card now: its latest balance, plus everything on it since. None without a balance."""
+    b = conn.execute("SELECT date, balance FROM balances WHERE account_id=? ORDER BY date DESC LIMIT 1", (card_id,)).fetchone()
+    if not b:
+        return None
+    return b["balance"] - conn.execute("SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE account_id=? AND original_date > ?",
+                                       (card_id, b["date"])).fetchone()[0]
+
+
 def card_cycle(conn, card_id, pays=None, today=None):
     """When a card's statement closes, when it's due and what pays it: as the user set it, or guessed from its
     statements (closing day, and the due date Chase and Discover print) and its payments (the usual day, and the
@@ -432,7 +539,8 @@ def card_cycle(conn, card_id, pays=None, today=None):
         if st["due_date"]:
             due_day = int(st["due_date"][8:])
     if due_day is None and pays:
-        due_day = round(statistics.median(int(p["date"][8:]) for p in pays[-6:]))
+        months = sorted({p["date"][:7] for p in pays})[-6:]
+        due_day = _usual_day([p["date"] for p in pays if p["date"][:7] in months])
         source = source or "payments"
     if close_day is None and due_day:
         close_day = (due_day - 26) % 30 + 1  # statements usually close about 25 days before they're due
@@ -471,6 +579,26 @@ def forget_card_cycle(conn, card_id):
     conn.commit()
 
 
+def save_card_due(conn, card_id, amount, today=None):
+    """What the bank says is left to pay on a card's last statement today (None goes back to working it out).
+    It counts for that statement only; payments dated after today come off it."""
+    card = conn.execute("SELECT type FROM accounts WHERE id=?", (card_id,)).fetchone()
+    if not card or card["type"] != "credit_card":
+        raise UserError("That isn't a credit card.")
+    if amount is None:
+        conn.execute("DELETE FROM card_due WHERE account_id=?", (card_id,))
+    else:
+        try:
+            amount = int(amount)
+        except (TypeError, ValueError):
+            raise UserError("Enter the amount.")
+        if not 0 <= amount <= 10 ** 11:
+            raise UserError("Enter an amount of zero or more.")
+        conn.execute("""INSERT INTO card_due(account_id, amount, as_of) VALUES (?,?,?) ON CONFLICT(account_id)
+                        DO UPDATE SET amount=excluded.amount, as_of=excluded.as_of""", (card_id, amount, (today or _today()).isoformat()))
+    conn.commit()
+
+
 def card_cycle_info(conn, card_id):
     a = conn.execute("SELECT id, name, type FROM accounts WHERE id=?", (card_id,)).fetchone()
     if not a or a["type"] != "credit_card":
@@ -482,8 +610,12 @@ def card_cycle_info(conn, card_id):
 def card_plans(conn, today, end, every):
     """Every open credit card: its statement cycle, its last statement (and whether it's paid), the one still open,
     and the payments due by `end`. Paying in full is assumed: a statement is what was charged in its period (or
-    its balance, when the statement itself was imported or typed in), less anything already paid after it closed."""
+    its balance, when the statement itself was imported or typed in), less anything already paid after it closed.
+    Extra payments made before a statement closes come off it too, which shows in what's owed on the card now.
+    Once the paying account's data is past a due date, that payment is taken as made. What the user typed from the
+    bank (card_due) beats all of that for the statement it was typed for."""
     out = []
+    typed = {r["account_id"]: r for r in conn.execute("SELECT * FROM card_due")}
     for card in conn.execute("SELECT id, name FROM accounts WHERE type='credit_card' AND closed=0 ORDER BY sort_order, name"):
         cid = card["id"]
         pays = _card_payments(conn, cid, (today - dt.timedelta(days=400)).isoformat())
@@ -525,6 +657,11 @@ def card_plans(conn, today, end, every):
                         more += -r["usual"]
             return round(more)
 
+        owed = _owed(conn, cid)
+        known = _known_through(conn, cyc["pay_from"]) if cyc["pay_from"] else None
+        known = dt.date.fromisoformat(min(known, today.isoformat())) if known else None
+        waiting = 0  # closed statements not paid yet, which are part of what's owed
+
         c = _close_on_or_before(today - dt.timedelta(days=45), C)
         while True:
             start = _on(*_month(c, -1), C) + dt.timedelta(days=1)
@@ -539,12 +676,30 @@ def card_plans(conn, today, end, every):
             paid = sum(p["amount"] for p in pays if c.isoformat() < p["date"] <= nxt.isoformat())
             left = amount - paid
             is_open = c >= today
-            exact = exact and not is_open
+            said = typed.get(cid)
+            said = said if said and not is_open and c.isoformat() < said["as_of"] <= nxt.isoformat() else None
+            if said:  # what they'd paid by that day is already out of it
+                later = sum(p["amount"] for p in pays if said["as_of"] < p["date"] <= nxt.isoformat())
+                left, amount = said["amount"] - later, said["amount"] - later + paid
+            elif owed is not None and c.isoformat() not in stmts:
+                if not is_open:  # what's owed, less what's been charged since it closed
+                    left = min(left, owed + sum(t["amount"] for t in charges if t["date"] > c.isoformat()))
+                elif plan["current"] is None:
+                    toward = max(0, min(charged, owed - waiting))
+                    amount, left, charged = toward + more, toward + more, toward
+            # A few days for the payment to reach the account it comes from.
+            assumed = not is_open and known is not None and due + dt.timedelta(days=3) <= known and left > max(100, amount // 100)
+            if assumed:
+                left = 0
+            if not is_open:
+                waiting += max(0, left)
+            exact = bool(said) or c.isoformat() in stmts  # otherwise it's worked out from the transactions
             settled = not is_open and left <= max(100, amount // 100)
             info = {"start": start.isoformat(), "close": c.isoformat(), "due": due.isoformat(), "amount": amount,
                     "so_far": amount if c.isoformat() in stmts else charged, "expected": more, "paid": paid,
                     "left": max(0, left), "exact": exact, "from_statement": c.isoformat() in stmts, "open": is_open,
-                    "settled": settled}
+                    "settled": settled, "assumed": assumed,
+                    "typed": said["as_of"] if said else None}
             if is_open and plan["current"] is None:
                 plan["current"] = info
             elif not is_open:
@@ -563,7 +718,7 @@ def card_plans(conn, today, end, every):
 def _card_event(card, info, when, left, late=None):
     e = {"date": when.isoformat(), "name": f"{card['name']} payment", "amount": -left, "key": f"card:{card['id']}",
          "guess": not info["exact"], "card_id": card["id"], "period": [info["start"], info["close"]],
-         "so_far": info["so_far"], "expected": info["expected"], "open": info["open"]}
+         "so_far": info["so_far"], "expected": info["expected"], "open": info["open"], "typed": info["typed"], "left": left}
     if late:
         e["late"] = late.isoformat()
     return e

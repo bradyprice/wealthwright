@@ -310,9 +310,10 @@ def remove_account(conn):
     unschedule()
 
 
-def send(conn, month, note="", to=None, smtp=_smtp, through=None, test=False):
+def send(conn, month, note="", to=None, smtp=_smtp, through=None, test=False, how="you", period=None):
     """Email the report for `month` now (with `through`, the month so far). Returns the address(es) it went to.
-    A test goes only to the address it's sent from, and isn't remembered, so the real one still goes out."""
+    A test goes only to the address it's sent from, and isn't remembered, so the real one still goes out.
+    `period`: the day a so-far report was for, which can be earlier than the day it's sent."""
     s = store.get_settings(conn)
     to = (to if to is not None else s.get("report_to") or "").strip()
     user = s.get("report_from")
@@ -341,10 +342,14 @@ def send(conn, month, note="", to=None, smtp=_smtp, through=None, test=False):
             raise UserError(f"Couldn't reach Gmail: {e}")
     if test:
         return msg["To"]
+    if not (s.get("report_to") or "").strip():  # the first one sets who they go to; later ones by hand don't change it
+        store.save_settings(conn, {"report_to": to})
     if through:  # a progress report: remembered by its date, so each scheduled day goes once
-        store.save_settings(conn, {"report_to": to, "progress_last_sent": max(s.get("progress_last_sent") or "", through)})
+        store.save_settings(conn, {"progress_last_sent": max(s.get("progress_last_sent") or "", through)})
     else:
-        store.save_settings(conn, {"report_to": to, "report_last_sent": max(s.get("report_last_sent") or "", d["month"])})
+        store.save_settings(conn, {"report_last_sent": max(s.get("report_last_sent") or "", d["month"])})
+    _log(conn, "progress" if through else "month", (period or through) if through else d["month"],
+         error=None, sent_at=dt.datetime.now().isoformat(timespec="minutes"), sent_to=msg["To"], how=how)
     return msg["To"]
 
 
@@ -364,6 +369,11 @@ def progress_days(settings):
         if x.isdigit() and 1 <= int(x) <= 28:
             days.add(int(x))
     return sorted(days)
+
+
+def waits(settings):
+    """Hold a report until every account's files are in? Otherwise it goes on its day and says which are behind."""
+    return settings.get("report_wait") != "0"
 
 
 def stale_accounts(conn, since):
@@ -410,7 +420,7 @@ def progress_status(conn, today=None):
             st["next"] = today.replace(day=later[0]).isoformat()
         return st
     st["waiting_on"] = stale_accounts(conn, (today - dt.timedelta(days=PROGRESS_FRESH_DAYS)).isoformat())
-    st["state"] = "waiting" if st["waiting_on"] else "due" if _has_data(conn, today.strftime("%Y-%m")) else "empty"
+    st["state"] = "waiting" if st["waiting_on"] and waits(s) else "due" if _has_data(conn, today.strftime("%Y-%m")) else "empty"
     return st
 
 
@@ -441,7 +451,7 @@ def auto_status(conn, today=None):
     today = today or dt.date.today()
     month = store._month_add(today.strftime("%Y-%m"), -1)
     day = send_day(s)
-    st = {"enabled": s.get("auto_send") == "1", "day": day, "month": month, "label": report.month_label(month),
+    st = {"enabled": s.get("auto_send") == "1", "wait": waits(s), "day": day, "month": month, "label": report.month_label(month),
           "from": s.get("report_from") or "", "connected": connected(s), "method": method(s), "to": s.get("report_to") or "",
           "last_sent": s.get("report_last_sent") or "", "waiting_on": [], "last_run": None}
     try:
@@ -458,8 +468,72 @@ def auto_status(conn, today=None):
         st["state"] = "scheduled"
     else:
         st["waiting_on"] = waiting_on(conn, month)
-        st["state"] = "waiting" if st["waiting_on"] else "due" if _has_data(conn, month) else "empty"
+        st["state"] = "waiting" if st["waiting_on"] and waits(s) else "due" if _has_data(conn, month) else "empty"
+    st["history"] = history(conn, st, today)
     return st
+
+
+def _month_due(settings, month):
+    return f"{store._month_add(month, 1)}-{send_day(settings):02d}"
+
+
+def _log(conn, kind, period, **values):
+    """Remember how an emailed report is getting on, for the list on Reports → Emailed report."""
+    due = _month_due(store.get_settings(conn), period) if kind == "month" else period
+    conn.execute("INSERT OR IGNORE INTO report_log(kind, period, due) VALUES (?,?,?)", (kind, period, due))
+    conn.execute(f"UPDATE report_log SET {', '.join(k + '=?' for k in values)} WHERE kind=? AND period=?",
+                 (*values.values(), kind, period))
+    conn.commit()
+
+
+def history(conn, st, today=None):
+    """Every report that has gone out, didn't, or is coming up, newest first. `st` is auto_status(). Reports sent
+    before this was kept are only known from the last one, so older ones than that are left out."""
+    s = store.get_settings(conn)
+    today = today or dt.date.today()
+    now = today.isoformat()
+    logged = {(r["kind"], r["period"]): dict(r) for r in conn.execute("SELECT * FROM report_log")}
+    out = []
+
+    def add(kind, period, due, passed, current=None):
+        """passed: the next one has come due (or its month is over), so this one won't go out any more."""
+        r = logged.pop((kind, period), None) or {}
+        last = s.get("report_last_sent" if kind == "month" else "progress_last_sent") or ""
+        it = {"kind": kind, "period": period, "due": due, "waited": r.get("waited"), "error": r.get("error"),
+              "sent_at": r.get("sent_at"), "sent_to": r.get("sent_to"), "how": r.get("how"),
+              "label": report.month_label(period[:7]) + (" so far" if kind == "progress" else "")}
+        if r.get("sent_at") or period == last or (current or {}).get("state") == "sent":
+            it["state"] = "sent"
+        elif passed:
+            if not r and period < last or not r and not last:
+                return  # from before this was kept, or before they turned it on
+            it["state"] = "missed"
+        elif due > now:
+            it["state"] = "scheduled"
+        else:
+            it["state"] = "failed" if it["error"] and current["state"] == "due" else current["state"]
+            if current["state"] == "waiting":
+                it["waited"] = ", ".join(current["waiting_on"])
+        out.append(it)
+
+    if st["enabled"]:
+        first = s.get("auto_from") or ""
+        for k in range(-1, 12):
+            m = store._month_add(st["month"], -k)
+            if m < first[:7] or k < 0 and today.day < st["day"]:  # one coming up is enough
+                continue
+            add("month", m, _month_due(s, m), k > 0, st if k == 0 else None)
+        days = st["progress"]["days"]
+        dates = [today.replace(day=d).isoformat() for d in days]
+        dates += [f"{store._month_add(now[:7], -k)}-{d:02d}" for k in range(1, 7) for d in days]
+        coming = [d for d in dates if d > now] or [f"{store._month_add(now[:7], 1)}-{d:02d}" for d in days[:1]]
+        for d in [x for x in dates if x <= now] + coming[:1]:
+            if d > first:
+                mine = d == st["progress"]["date"]
+                add("progress", d, d, d <= now and not mine, st["progress"] if mine else None)
+    for kind, period in list(logged):  # sent by hand, or on days no longer picked
+        add(kind, period, logged[(kind, period)]["due"], True)
+    return sorted(out, key=lambda i: (i["due"] or "", i["kind"]), reverse=True)[:15]
 
 
 def _has_data(conn, month):
@@ -472,33 +546,101 @@ def _has_data(conn, month):
 def run_auto(conn, today=None, smtp=_smtp):
     """What the scheduled task runs: send last month's report if it's time, everything's in, and it hasn't gone;
     then the "so far this month" report on its days, once the data is fresh."""
+    if not _claim(conn):
+        return "already checking"
+    try:
+        return _run_auto(conn, today, smtp)
+    finally:
+        store.save_settings(conn, {"auto_send_claim": ""})
+
+
+def _claim(conn):
+    """One check at a time: Windows' and the open app's could otherwise both send the same report."""
+    now = dt.datetime.now()
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    held = store.get_settings(conn).get("auto_send_claim") or ""
+    if held > (now - dt.timedelta(minutes=10)).isoformat():  # (an older one was cut off partway)
+        conn.rollback()
+        return False
+    store.save_settings(conn, {"auto_send_claim": now.isoformat()})
+    conn.commit()
+    return True
+
+
+CHECK_EVERY = 30  # minutes
+CHECK_FROM = 6    # o'clock: a PC left on overnight doesn't email anyone at midnight
+
+
+def check_due(conn, now=None, every=CHECK_EVERY):
+    """Is it time to look for reports to send? Windows' task and the open app share the last check, so only one does it."""
+    now = now or dt.datetime.now()
+    s = store.get_settings(conn)
+    if s.get("auto_send") != "1" or now.hour < CHECK_FROM:
+        return False
+    try:
+        last = json.loads(s.get("auto_send_last_run") or "null")
+        return not last or not dt.timedelta(0) <= now - dt.datetime.fromisoformat(last["at"]) < dt.timedelta(minutes=every)
+    except (ValueError, KeyError, TypeError):
+        return True
+
+
+def keep_going(path, stop, first=60, every=300):
+    """While the app is open: look for reports to send, starting a minute after it's opened."""
+    wait = first
+    while not stop.wait(wait):
+        wait = every
+        try:
+            conn = store.connect(path)
+            try:
+                if check_due(conn):
+                    run_auto(conn)
+            finally:
+                conn.close()
+        except Exception as e:  # the page has to keep working whatever happens here
+            print(f"Couldn't check for reports to send: {e}")
+
+
+def _behind(names):
+    """What an automatic report says when it went out without waiting for these accounts."""
+    return f"Not every account is up to date: {', '.join(names)}. Their latest charges may be missing." if names else ""
+
+
+def _run_auto(conn, today, smtp):
     today = today or dt.date.today()
     st = auto_status(conn, today)
     if not st["enabled"]:
         result = "off"
     else:
-        if simplefin.due(conn) and "waiting" in (st["state"], st["progress"]["state"]):  # it may have what's missing
+        if simplefin.due(conn) and any(x["state"] in ("waiting", "due") and x["waiting_on"] for x in (st, st["progress"])):  # it may have what's missing
             try:
                 simplefin.sync(conn)
                 st = auto_status(conn, today)
             except UserError:
                 pass  # the Import page shows why; the report keeps waiting
+        checked = dt.datetime.now().isoformat(timespec="minutes")
+        if st["state"] == "waiting":
+            _log(conn, "month", st["month"], waited=", ".join(st["waiting_on"]), checked_at=checked)
         if st["state"] != "due":
             result = st["state"]
         else:
             try:
-                result = f"sent to {send(conn, st['month'], smtp=smtp)}"
+                result = f"sent to {send(conn, st['month'], _behind(st['waiting_on']), smtp=smtp, how='auto')}"
             except UserError as e:
                 result = f"failed: {e}"
+                _log(conn, "month", st["month"], error=str(e), checked_at=checked)
         p = progress_status(conn, today)
         if p["state"] == "due":
             try:
                 result += f"; {report.month_label(today.strftime('%Y-%m'))} so far sent to " + \
-                    send(conn, today.strftime("%Y-%m"), smtp=smtp, through=today.isoformat())
+                    send(conn, today.strftime("%Y-%m"), _behind(p["waiting_on"]), smtp=smtp, through=today.isoformat(), how="auto", period=p["date"])
             except UserError as e:
                 result += f"; so-far report failed: {e}"
+                _log(conn, "progress", p["date"], error=str(e), checked_at=checked)
         elif p["state"] != "off":
             result += f"; so-far report {p['state']}"
+            if p["state"] == "waiting":
+                _log(conn, "progress", p["date"], waited=", ".join(p["waiting_on"]), checked_at=checked)
     store.save_settings(conn, {"auto_send_last_run": json.dumps({"at": dt.datetime.now().isoformat(timespec="minutes"),
                                                                  "result": result})})
     return result
@@ -513,12 +655,12 @@ def _task_xml(db_path):
     exe = quiet if quiet.exists() else exe
     user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".lstrip("\\")
     args = f'"{app / "app.py"}" --send-report --db "{db_path}"'
-    # Checks daily at 6pm; if the PC was off, as soon as it's back on. run_auto decides whether to send.
+    # Checks every half hour the PC is on, from 6am; after it was off, as soon as it's back. run_auto decides whether to send.
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>Emails the Wealthwright monthly report once last month's bank files are in.</Description></RegistrationInfo>
   <Triggers>
-    <CalendarTrigger><StartBoundary>2026-01-01T18:00:00</StartBoundary><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>
+    <CalendarTrigger><Repetition><Interval>PT{CHECK_EVERY}M</Interval><Duration>PT{24 - CHECK_FROM}H</Duration></Repetition><StartBoundary>2026-01-01T{CHECK_FROM:02d}:00:00</StartBoundary><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>
   </Triggers>
   <Principals><Principal id="Author"><UserId>{escape(user)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
@@ -558,7 +700,7 @@ def unschedule():
         _schtasks("/Delete", "/TN", TASK_NAME, "/F")
 
 
-def set_auto(conn, enabled, db_path, day=None, progress=None, start=None):
+def set_auto(conn, enabled, db_path, day=None, progress=None, start=None, wait=None):
     """`start`: "next" begins with the month that's under way, "now" with last month; None leaves it as it was."""
     if enabled:
         s = store.get_settings(conn)
@@ -572,6 +714,8 @@ def set_auto(conn, enabled, db_path, day=None, progress=None, start=None):
     data = {"auto_send": "1" if enabled else ""}
     if start is not None:
         data["auto_from"] = store.today() if start == "next" else ""
+    if wait is not None:
+        data["report_wait"] = "1" if wait else "0"
     if day is not None:
         data["auto_send_day"] = str(send_day({"auto_send_day": day}))
     if progress is not None:
