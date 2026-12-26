@@ -67,7 +67,7 @@ The sidebar is grouped by when you'd use each page: **Every week** (Dashboard, I
 2. On each site, download the month's activity: QFX/OFX (Quicken) where offered, the statement CSV for Venmo, and the **Positions** CSV for Fidelity. You don't need to do anything with the files.
 3. Switch back to Wealthwright. Files in your Downloads folder import themselves (see below).
 4. **Update balances** for accounts without files, such as a 401(k) or a 529: from the checklist item, **Go to…**, Accounts or the Dashboard. Balances over a week old come first; ones updated lately (usually by an import) are folded away. **Open site** beside an account goes to the link you saved for it with **Set link** on Import, or in its **Edit** window on Accounts.
-5. Categorize anything left over, marking anything that repeats as recurring (⋯ → **Repeats…**), then check Budget.
+5. Categorize anything left over, marking anything that repeats as recurring (⋯ → **Repeats…**), then check Budget. Ones that are already recurring show **↻ Monthly** (or however often) under the payee, so there's nothing to mark; click it to change how often, or to say it isn't recurring.
 6. **Budget → Email report…** to send the month's report (see below).
 
 ## Recurring
@@ -94,7 +94,7 @@ The sidebar is grouped by when you'd use each page: **Every week** (Dashboard, I
 
 ## Review
 
-**Review**, on Transactions (its button, or the Dashboard notice), keeps charges from the last 60 days worth a second look until you've seen them: large ones (over $500, or 3 times what's usual at that shop; change both at the top), new subscriptions, and recurring charges whose price changed. **Looks fine** moves one to Reviewed; **Move back** returns it. The Transactions badge in the sidebar counts these and returns still to review. Nothing is emailed.
+**Review**, on Transactions (its button, or the Dashboard notice), keeps charges from the last 60 days worth a second look until you've seen them: large ones (over $500, or 3 times what's usual at that shop; change both at the top), new subscriptions, and recurring charges whose price changed. For a large charge that keeps coming back, **It's recurring…** stops it coming up: pick how often it comes and it joins Recurring and Cash flow, or pick no set schedule and that payee just isn't flagged again unless a charge is far bigger (3 times this one, or whatever you've set at the top). Those payees are listed under **Expected, so not flagged**, where you can undo it. **Looks fine** moves one to Reviewed; **Move back** returns it. The Transactions badge in the sidebar counts these and returns still to review. Nothing is emailed.
 
 ## Tags
 

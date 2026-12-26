@@ -820,7 +820,7 @@ async function renderTransactions(params) {
 
   setView(
     h('div', { class: 'head' }, h('h1', {}, 'Transactions'), h('span', { class: 'spacer' }),
-      h('a', { class: 'btn', href: '#/review' }, 'Review', state.reviewPending ? h('span', { class: 'nav-badge' }, String(state.reviewPending)) : null),
+      h('a', { class: 'btn', href: '#/review' }, 'Review', h('span', { class: 'nav-badge review-n' + (state.reviewPending ? '' : ' hidden') }, String(state.reviewPending || 0))),
       h('a', { class: 'btn', href: '#/returns' }, 'Returns', state.returnsPending ? h('span', { class: 'nav-badge' }, String(state.returnsPending)) : null),
       csvLink, btn('+ Add transaction', () => txModal(null, () => load()))),
     h('div', { class: 'toolbar' }, periodSel, monthNav, custom, acctSel, catSel, hidSel, search, resetBtn),
@@ -1106,7 +1106,7 @@ function txRow(t, ctx) {
     h('td', {}, date, moved),
     h('td', { class: 'txn-payee' }, payee, t.hidden ? h('span', { class: 'badge', style: 'margin-left:6px' }, 'hidden') : null,
       noteLine, subText ? h('div', { class: 'txn-sub', title: subText }, subText) : null,
-      t.tags && t.tags.length ? h('div', { class: 'txn-tags' }, t.tags.map((g) => tagChip(g, null, () => { location.hash = '#/transactions?' + new URLSearchParams({ tag: g }); }))) : null),
+      t.recurring || (t.tags && t.tags.length) ? h('div', { class: 'txn-tags' }, t.recurring ? recurringChip(t, () => ctx.reload(t.id)) : null, (t.tags || []).map((g) => tagChip(g, null, () => { location.hash = '#/transactions?' + new URLSearchParams({ tag: g }); }))) : null),
     h('td', { class: 'txn-cat' }, catCell),
     h('td', { class: 'muted small' }, t.account_name),
     h('td', { class: 'num' }, amountEl(t.amount)),
@@ -1200,7 +1200,7 @@ function txModal(t, onDone) {
     } }, 'Delete'),
     !isNew && btn('Make a rule…', () => ruleModal({ match_text: ruleKey(t.original_description || t.payee), category_id: t.category_id, example_amount: t.amount, example_id: t.id })),
     !isNew && btn('Split…', () => splitModal(t, () => onDone && onDone())),
-    !isNew && btn('Repeats…', () => repeatsModal(t)),
+    !isNew && btn(t.recurring ? `Recurring: ${t.recurring.how}…` : 'Repeats…', () => repeatsModal(t, onDone)),
     !isNew && state.categories.some((c) => c.fund) && btn('Put into a bucket…', () => bucketExtraModal({
       amount: Math.abs(t.amount), date: t.date, note: t.payee, transaction_id: t.id, out: false,
       counted: (() => { const c = catById(t.category_id); return c && ['expense', 'income'].includes(c.kind) ? c.name : null; })() })),

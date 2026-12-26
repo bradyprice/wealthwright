@@ -259,7 +259,9 @@ def delete_balance(conn, q, body, bid):
 # transactions
 @route("GET", r"/api/transactions")
 def list_transactions(conn, q, body):
-    return store.transactions(conn, q)
+    r = store.transactions(conn, q)
+    insights.attach_recurring(conn, r["transactions"])
+    return r
 
 
 @route("POST", r"/api/transactions")
@@ -301,6 +303,11 @@ def repeats(conn, q, body, tid):
     return {"key": insights.mark_transaction(conn, int(tid), body.get("cadence"))}
 
 
+@route("POST", r"/api/transactions/(\d+)/expected")
+def expect_charge(conn, q, body, tid):
+    return {"key": insights.expect_transaction(conn, int(tid))}
+
+
 @route("PUT", r"/api/forecast")
 def put_forecast(conn, q, body):
     if "account_id" in body:
@@ -319,6 +326,8 @@ def get_review(conn, q, body):
 def put_review(conn, q, body):
     if body.get("item"):
         insights.set_seen(conn, str(body["item"]), body.get("seen", True))
+    if body.get("flag_again"):
+        insights.forget_expected(conn, str(body["flag_again"]))
     insights.save_review_settings(conn, body)
     return insights.review(conn)
 

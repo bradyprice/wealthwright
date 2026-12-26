@@ -1,5 +1,11 @@
 # What's new
 
+## 0.10.11
+
+- **See what's already recurring on Transactions.** Anything you've marked, or that Wealthwright spotted by itself, shows a small marker under the payee, like **↻ Monthly**, so you don't mark it twice. Click it to change how often it comes, or to say it isn't recurring.
+- **Stop large charges you expect from coming up on Review.** Each one has an **It's recurring…** button. Pick how often it comes and it joins Recurring and Cash flow. Or pick no set schedule, and Review won't flag that payee again unless a charge is far bigger than usual. Those payees are listed on Review under **Expected, so not flagged**, where you can undo it.
+- The count on the Review button at the top of Transactions now updates as soon as you mark something.
+
 ## 0.10.10
 
 - **Go straight to each site from Update balances.** Each account there now has an **Open site** link, using the link you saved for it with **Set link** on Import. It opens in a new tab, so what you've typed stays put. To add or change a link, use **Set link** on Import or **Edit** on Accounts.

@@ -114,6 +114,46 @@ check("review: looked at is no longer open", rv2["open"] == rv["open"] - 1 and
       next(i for i in rv2["items"] if i["id"] == hammer["id"])["reviewed_at"])
 insights.set_seen(dc, hammer["id"], False)
 check("review: move back", insights.review(dc)["open"] == rv["open"])
+# Expected charges with no schedule: not flagged again, unless far above the one you said it about
+hkey = insights.expect_transaction(dc, hammer["transaction_id"])
+rx = insights.review(dc)
+check("review: an expected payee isn't flagged", not any(i.get("payee") == hammer["payee"] for i in rx["items"])
+      and rx["open"] == rv["open"] - 1 and [x["key"] for x in rx["expected"]] == [hkey], rx["expected"])
+def big(amount, acct=None):
+    tid = dc.execute("""INSERT INTO transactions(account_id, date, original_date, payee, original_description, amount, dedupe_key)
+                         VALUES (?,?,?,?,?,?,?)""", (acct or dc.execute("SELECT account_id FROM transactions WHERE id=?", (hammer["transaction_id"],)).fetchone()[0],
+                     today.isoformat(), today.isoformat(), hammer["payee"] + " #4411", "x", amount, f"big{amount}{acct}")).lastrowid
+    hit = next((i for i in insights.review(dc)["items"] if i.get("transaction_id") == tid), None)
+    dc.execute("DELETE FROM transactions WHERE id=?", (tid,)); dc.commit()
+    return hit
+check("review: nor its next charge, another store number or account", big(hammer["amount"] - 5000) is None and big(hammer["amount"], 1) is None)
+far = big(hammer["amount"] * rv["times"])
+check("review: but one far above it is", far and far["expected"] == -hammer["amount"], far)
+insights.forget_expected(dc, hkey)
+check("review: flag it again", insights.review(dc)["open"] == rv["open"] and not insights.review(dc)["expected"])
+rkey = insights.mark_transaction(dc, hammer["transaction_id"], "month")
+rx = insights.review(dc)
+check("review: marked as recurring, it isn't a large charge or a new one", not any((i.get("payee") or i["recurring"]["name"]) == hammer["payee"] and i["kind"] != "change" for i in rx["items"]))
+def marker(tid):
+    t = store.get_transaction(dc, tid)
+    return insights.attach_recurring(dc, [t])[0]["recurring"]
+check("marker: marked by hand", marker(hammer["transaction_id"]) and marker(hammer["transaction_id"])["how"] == "Monthly", marker(hammer["transaction_id"]))
+insights.mark(dc, rkey, None)
+check("marker: gone once it's undone", marker(hammer["transaction_id"]) is None)
+ekey = insights.expect_transaction(dc, hammer["transaction_id"])
+check("marker: no set schedule", marker(hammer["transaction_id"]) == {"key": ekey, "cadence": None, "how": "No set schedule", "next": None, "expected": True})
+insights.forget_expected(dc, ekey)
+mort = [r[0] for r in dc.execute("SELECT id FROM transactions WHERE payee='Harborlight Mortgage' ORDER BY date DESC LIMIT 3")]
+check("marker: found without being marked, on every charge", mort and all((marker(i) or {}).get("cadence") == "month" for i in mort))
+insights.mark(dc, marker(mort[0])["key"], "not")
+check("marker: 'Not recurring' takes it off", marker(mort[0]) is None)
+insights.mark(dc, insights.key_of(*dc.execute("SELECT account_id, payee, amount FROM transactions WHERE id=?", (mort[0],)).fetchone()), None)
+for rr in insights.find(dc)["items"]:
+    ids = [r[0] for r in dc.execute("SELECT id FROM transactions WHERE account_id=? AND payee=? AND amount=?", (rr["account_id"], rr["name"], rr["history"][-1]["amount"]))]
+    if ids and marker(ids[-1])["cadence"] != rr["cadence"]:
+        check("marker: agrees with the Recurring page", False, rr["name"])
+check("review: and undone", insights.review(dc)["open"] == rv["open"])
+expect_error("review: expected needs a real transaction", lambda: insights.expect_transaction(dc, 10 ** 9))
 insights.save_review_settings(dc, {"review_large": 200000})
 rv3 = insights.review(dc)
 check("review: a higher limit leaves only the unusual", ("large", "Hammer & Hue Hardware") in {(i["kind"], i.get("payee")) for i in rv3["items"]}
@@ -491,6 +531,10 @@ check("split: two amounts a month are two bills", [(r["usual"], r["next"]) for r
       [(r["usual"], r["next"]) for r in plan])
 check("split: both still match the payee's transactions", len({r["of"] for r in plan}) == 1 and all(r["key"] != r["of"] for r in plan))
 check("split: a paid-together month counts for both", all(r["count"] == 11 and not r["varies"] for r in plan), [r["count"] for r in plan])
+pk = {t["amount"]: t["recurring"] for t in insights.attach_recurring(
+    sp, [dict(t) for t in sp.execute("SELECT * FROM transactions WHERE payee='COLLEGE PLAN CONTRIB'")], day)}
+check("split: the marker is each amount's own bill, or the payee when paid together",
+      (pk[-7500]["key"], pk[-8000]["key"], pk[-15500]["key"]) == (plan[1]["key"], plan[0]["key"], plan[0]["of"]), pk)
 stream = [r for r in got if r["name"] == "STREAMING CO"]
 check("split: a price change stays one bill", len(stream) == 1 and stream[0]["key"] == stream[0]["of"], stream)
 les = sorted(r["usual"] for r in got if r["name"] == "LESSONS")

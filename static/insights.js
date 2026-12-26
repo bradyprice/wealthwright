@@ -105,20 +105,73 @@ function tagFilterRow(current, onPick) {
 const CADENCE_CHOICES = [['week', 'Every week'], ['2weeks', 'Every 2 weeks'], ['semimonth', 'Twice a month'], ['month', 'Monthly'],
   ['quarter', 'Every 3 months'], ['half', 'Twice a year'], ['year', 'Yearly']];
 
-/** "Repeats…" on a transaction: say it's recurring and how often, when Wealthwright didn't spot it. */
-function repeatsModal(t) {
-  const sel = h('select', {}, CADENCE_CHOICES.map(([v, l]) => h('option', { value: v }, l)));
-  sel.value = 'month';
-  const close = modal('Repeats', h('div', {},
+/** The marker on a transaction that's already recurring: how often, and a click changes it. */
+function recurringChip(t, onDone) {
+  const r = t.recurring;
+  return h('button', { class: 'rec', title: (r.expected ? 'You said charges from here are expected, so Review doesn’t flag them.'
+    : `Already recurring${r.next ? `, next expected ${fullDay(r.next)}` : ''}.`) + ' Click to change it.',
+  'aria-label': `Recurring: ${r.how}. Change it`, onclick: () => repeatsModal(t, onDone) }, `↻ ${r.how}`);
+}
+
+/** "Repeats…" on a transaction: say it's recurring and how often, when Wealthwright didn't spot it; or change or undo that. */
+function repeatsModal(t, onDone) {
+  const r = t.recurring;
+  const sel = h('select', {}, r && r.expected ? h('option', { value: '' }, 'No set schedule') : null,
+    CADENCE_CHOICES.map(([v, l]) => h('option', { value: v }, l)));
+  sel.value = r ? r.cadence || '' : 'month';
+  const act = async (fn, msg, opts) => {
+    try {
+      await fn();
+      close();
+      toast(msg, opts);
+      await refreshReviewBadge();
+      onDone && onDone();
+    } catch (e) { fail(e); }
+  };
+  const close = modal(r ? 'Recurring' : 'Repeats', h('div', {},
     h('p', { style: 'margin-top:0' }, h('b', {}, t.payee), h('span', { class: 'muted' }, ` · ${shortDate(t.date)} · `), amountEl(t.amount)),
+    r ? h('p', {}, r.expected ? 'Already marked as recurring with no set schedule, so Review doesn’t flag it.' : 'Already recurring, so there’s nothing to do unless this is wrong.') : null,
     field('How often it comes', sel),
     h('p', { class: 'muted small', style: 'margin-bottom:0' }, `Every ${t.payee} ${t.amount < 0 ? 'charge' : 'payment'} in ${t.account_name || 'this account'} counts as one recurring item, on the Recurring page and in the forecast.`)), [
+    r ? h('button', { class: 'left', onclick: () => act(
+      () => (r.expected ? api('PUT', '/api/review', { flag_again: r.key }) : api('PUT', '/api/recurring', { key: r.key, status: 'not' })),
+      `${t.payee} isn’t marked as recurring any more.`) }, 'Not recurring') : null,
+    btn('Cancel', () => close()),
+    btn('Save', () => {
+      if (!sel.value || (r && sel.value === r.cadence)) return close();
+      return act(() => (r && !r.expected ? api('PUT', '/api/recurring', { key: r.key, status: 'yes', cadence: sel.value })
+        : api('POST', `/api/transactions/${t.id}/recurring`, { cadence: sel.value })),
+      `${t.payee} is on the Recurring page now.`, { action: { label: 'Open it', fn: () => { location.hash = '#/recurring'; } } });
+    }, 'primary')]);
+}
+
+/** "It's recurring…" on a large charge on Review: on a schedule it goes on Recurring, otherwise its payee just isn't
+ *  flagged any more. Either way Review stops bringing it up. */
+function expectModal(i, times) {
+  const sel = h('select', {}, CADENCE_CHOICES.map(([v, l]) => h('option', { value: v }, l)), h('option', { value: 'none' }, 'No set schedule, or the amount and timing vary'));
+  sel.value = 'month';
+  const what = h('p', { class: 'muted small', style: 'margin-bottom:0' });
+  const say = () => {
+    what.textContent = sel.value === 'none'
+      ? `Large charges from ${i.payee} won’t come up here again, in any account, unless one is ${money(times * -i.amount, true)} or more (${times} times this one).`
+      : `Every ${i.payee} charge in ${i.account} becomes one recurring item, on the Recurring page and in Cash flow. It won’t come up under Large charges again.`;
+  };
+  sel.addEventListener('change', say);
+  say();
+  const close = modal('It’s recurring', h('div', {},
+    h('p', { style: 'margin-top:0' }, h('b', {}, i.payee), h('span', { class: 'muted' }, ` · ${shortDate(i.date)} · `), amountEl(i.amount)),
+    field('How often it comes', sel), what), [
     btn('Cancel', () => close()),
     btn('Save', async () => {
       try {
-        await api('POST', `/api/transactions/${t.id}/recurring`, { cadence: sel.value });
+        const loose = sel.value === 'none';
+        const r = await api('POST', `/api/transactions/${i.transaction_id}/${loose ? 'expected' : 'recurring'}`, loose ? {} : { cadence: sel.value });
         close();
-        toast(`${t.payee} is on the Recurring page now.`, { action: { label: 'Open it', fn: () => { location.hash = '#/recurring'; } } });
+        toast(loose ? `${i.payee} won’t be flagged again.` : `${i.payee} is on the Recurring page now.`, { action: { label: 'Undo', fn: async () => {
+          await api('PUT', loose ? '/api/review' : '/api/recurring', loose ? { flag_again: r.key } : { key: r.key, status: null }).catch(fail);
+          render();
+        } } });
+        render();
       } catch (e) { fail(e); }
     }, 'primary')]);
 }
@@ -489,6 +542,8 @@ async function refreshReviewBadge() {
 }
 function paintReviewBadge() {
   paintReturnsBadge();  // Review lives under Transactions: its count is in that badge
+  const n = document.querySelector('.review-n');  // and on Transactions' own Review button
+  if (n) { n.textContent = String(state.reviewPending || 0); n.classList.toggle('hidden', !state.reviewPending); }
 }
 
 async function renderReview() {
@@ -515,13 +570,14 @@ async function renderReview() {
     const done = !!i.reviewed_at;
     const back = done ? btn('Move back', () => save({ item: i.id, seen: false })) : null;
     if (i.kind === 'large') {
-      const why = [i.over && `Over ${money(d.large, true)}`, i.unusual && `about ${Math.round(-i.amount / i.usual)}× the usual ${money(i.usual)} at ${i.payee}`]
-        .filter(Boolean).join(', and ');
+      const parts = [i.over && `Over ${money(d.large, true)}`, i.expected && `far above the ${money(i.expected, true)} you said to expect`, i.unusual && `about ${Math.round(-i.amount / i.usual)}× the usual ${money(i.usual)} at ${i.payee}`]
+        .filter(Boolean);
+      const why = parts.length > 1 ? `${parts.slice(0, -1).join(', ')}, and ${parts[parts.length - 1]}` : parts[0];
       return h('div', { class: 'item' },
         h('div', {}, h('b', {}, i.payee), h('div', { class: 'why' }, `${dayLabel(i.date)} · ${i.account} · ${i.category || 'Uncategorized'}`),
           h('div', { class: 'why' }, why.charAt(0).toUpperCase() + why.slice(1))),
         h('div', { class: 'amt num neg' }, money(i.amount)),
-        h('div', { class: 'act' }, back || [btn('Looks fine', () => seen(i), 'primary'),
+        h('div', { class: 'act' }, back || [btn('Looks fine', () => seen(i), 'primary'), btn('It’s recurring…', () => expectModal(i, d.times)),
           h('a', { class: 'btn', href: '#/transactions?' + new URLSearchParams({ q: i.payee, start: i.date, end: i.date }) }, 'Open in Transactions')]));
     }
     const r = i.recurring;
@@ -556,6 +612,10 @@ async function renderReview() {
     h('div', { class: 'card toolbar', style: 'padding:10px 14px' }, h('span', { class: 'small' }, 'Flag any charge over $'), large,
       h('span', { class: 'small' }, 'or at least'), times, h('span', { class: 'small' }, 'times what’s usual at that shop')),
     sect('large', 'Large charges', 'Nothing large in the last 60 days.'),
+    d.expected.length ? h('details', { class: 'card', style: 'margin-bottom:14px' }, h('summary', {}, h('b', {}, 'Expected, so not flagged'), h('span', { class: 'muted' }, ` ${d.expected.length}`)),
+      h('p', { class: 'muted small' }, `You said large charges from these are expected. One still comes up if it’s ${d.times} times the amount here or more.`),
+      h('table', { class: 'small' }, h('tbody', {}, d.expected.map((x) => h('tr', {}, h('td', {}, x.name), h('td', { class: 'num' }, money(x.amount)),
+        h('td', { class: 'num' }, btn('Flag it again', () => save({ flag_again: x.key }), 'link'))))))) : null,
     sect('new', 'New recurring charges', 'No new subscriptions or bills.'),
     sect('change', 'Recurring charges that changed', 'No price changes.'),
     done.length ? h('details', { class: 'card' }, h('summary', {}, h('b', {}, 'Reviewed'), h('span', { class: 'muted' }, ` ${done.length}`)), done.map(itemEl)) : null);

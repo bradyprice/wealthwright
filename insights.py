@@ -3,7 +3,7 @@ stretch of dates, and checking accounts against their statements.
 
 Everything here is worked out from the transactions each time it's asked for. What's kept is only what you
 said: recurring_marks ("not recurring", or how often something repeats), recurring_shares (your part of a shared
-bill), review_seen (what you've looked at) and statements (balances to check against). All amounts are integer cents.
+bill), review_seen (what you've looked at), review_expected (payees not to flag) and statements (balances to check against). All amounts are integer cents.
 """
 import datetime as dt
 import re
@@ -128,6 +128,29 @@ def mark_transaction(conn, txn_id, cadence):
     key = key_of(t["account_id"], t["payee"], t["amount"])
     mark(conn, key, "yes", cadence)
     return key
+
+
+def attach_recurring(conn, txns, today=None):
+    """Adds `recurring` to each transaction, for the marker on Transactions: the item it belongs to (found or marked),
+    'No set schedule' for a payee whose large charges are expected (`expected`), or None."""
+    if not txns:
+        return txns
+    by, said = defaultdict(list), marks(conn)
+    for r in find(conn, today)["items"]:
+        by[r["of"]].append(r)
+    expected = {r["key"] for r in conn.execute("SELECT key FROM review_expected")}
+    for t in txns:
+        key, t["recurring"] = key_of(t["account_id"], t["payee"], t["amount"]), None
+        items, m = by.get(key), said.get(key)
+        if items:  # a payee with several fixed amounts: the one this is, or all of them when paid at once
+            r = next((r for r in items if r["key"] == f"{key}#{abs(t['amount'])}"), items[0])
+            t["recurring"] = {"key": r["key"] if r["key"].endswith(f"#{abs(t['amount'])}") else key,
+                              "cadence": r["cadence"], "how": r["how"], "next": r["next"]}
+        elif m and m["status"] == "yes" and m["cadence"]:  # marked, but not something Recurring lists (a refund, say)
+            t["recurring"] = {"key": key, "cadence": m["cadence"], "how": CADENCE[m["cadence"]][1], "next": None}
+        elif t["amount"] < 0 and _norm(t["payee"]) in expected:
+            t["recurring"] = {"key": _norm(t["payee"]), "cadence": None, "how": "No set schedule", "next": None, "expected": True}
+    return txns
 
 
 def _groups(conn, today):
@@ -558,6 +581,7 @@ def review(conn, today=None):
     rec = find(conn, today)["items"]
     members = {r["of"] for r in rec}
     seen = {r["item"]: r["reviewed_at"] for r in conn.execute("SELECT * FROM review_seen")}
+    expected = {r["key"]: dict(r) for r in conn.execute("SELECT key, name, amount FROM review_expected ORDER BY name COLLATE NOCASE")}
     sav = store.savings_ids(conn)
 
     usual = defaultdict(list)  # payee words -> what was spent there before the window
@@ -574,13 +598,16 @@ def review(conn, today=None):
         if t["kind"] in ("transfer",) or t["category_id"] in sav or key_of(t["account_id"], t["payee"], t["amount"]) in members:
             continue
         amt, hist = -t["amount"], usual.get(_norm(t["payee"]), [])
+        known = expected.get(_norm(t["payee"]))
+        if known and amt < times * known["amount"]:
+            continue
         typical = round(statistics.median(hist)) if len(hist) >= 4 else None
         over, unusual = amt >= large, bool(typical and amt >= times * typical)
         if over or unusual:
             items.append({"id": f"L{t['id']}", "kind": "large", "date": t["date"], "transaction_id": t["id"],
                           "payee": t["payee"], "account": t["account"], "amount": t["amount"],
                           "category": "Split" if t["split"] else t["category"], "usual": typical,
-                          "over": over, "unusual": unusual})
+                          "over": over, "unusual": unusual, "expected": known["amount"] if known else None})
     for r in rec:
         if r["new"]:
             items.append({"id": f"N{r['key']}", "kind": "new", "date": r["last"], "recurring": r})
@@ -588,7 +615,26 @@ def review(conn, today=None):
             items.append({"id": f"C{r['key']}@{r['change']['since']}", "kind": "change", "date": r["change"]["since"], "recurring": r})
     for i in items:
         i["reviewed_at"] = seen.get(i["id"])
-    return {"items": items, "open": sum(1 for i in items if not i["reviewed_at"]), "large": large, "times": times}
+    return {"items": items, "open": sum(1 for i in items if not i["reviewed_at"]), "large": large, "times": times,
+            "expected": list(expected.values())}
+
+
+def expect_transaction(conn, txn_id):
+    """'No set schedule' on a large charge: its payee's charges are expected, so Review leaves them out from now on,
+    in any account, unless one is `review_times` × this one or more."""
+    t = conn.execute("SELECT payee, amount FROM transactions WHERE id=?", (txn_id,)).fetchone()
+    if not t:
+        raise UserError("Transaction not found.")
+    key = _norm(t["payee"])
+    conn.execute("""INSERT INTO review_expected(key, name, amount) VALUES (?,?,?)
+                    ON CONFLICT(key) DO UPDATE SET amount=MAX(amount, excluded.amount)""", (key, t["payee"], abs(t["amount"])))
+    conn.commit()
+    return key
+
+
+def forget_expected(conn, key):
+    conn.execute("DELETE FROM review_expected WHERE key=?", (key,))
+    conn.commit()
 
 
 def set_seen(conn, item, seen=True):

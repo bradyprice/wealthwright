@@ -239,6 +239,13 @@ CREATE TABLE IF NOT EXISTS review_seen (
   item TEXT PRIMARY KEY,
   reviewed_at TEXT DEFAULT (datetime('now','localtime'))
 );
+-- Payees whose large charges are expected but keep no schedule: not flagged on Review unless far above `amount`.
+CREATE TABLE IF NOT EXISTS review_expected (
+  key TEXT PRIMARY KEY,   -- the payee's words (insights._norm), in any account
+  name TEXT NOT NULL,     -- the payee as it was on the charge you said it about
+  amount INTEGER NOT NULL,-- the largest charge you've said that about (positive)
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
 -- Statement balances, typed in or read from a statement PDF, to check the account's transactions against.
 -- For a card or loan, the balances are what's owed (positive).
 CREATE TABLE IF NOT EXISTS statements (
