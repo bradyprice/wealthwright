@@ -1,5 +1,10 @@
 # What's new
 
+## 0.10.12
+
+- **A roomier transaction window.** The window behind a transaction's three dots is wider, and Delete, Make a rule, Split, Repeats and Put into a bucket each have an icon.
+- The note, eye, scissors and dots on each transaction now line up.
+
 ## 0.10.11
 
 - **See what's already recurring on Transactions.** Anything you've marked, or that Wealthwright spotted by itself, shows a small marker under the payee, like **↻ Monthly**, so you don't mark it twice. Click it to change how often it comes, or to say it isn't recurring.

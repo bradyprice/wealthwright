@@ -67,15 +67,23 @@ function amountEl(c) {
   return h('span', { class: 'num' + (c > 0 ? ' pos' : '') }, (c > 0 ? '+' : '') + money(c));
 }
 
-function eyeIcon(off) {
+/** A small line drawing. Buttons side by side all use these, never a text character, so they match and line up. */
+function lineIcon(paths) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
-  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: '15', height: '15', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'aria-hidden': 'true' })) svg.setAttribute(k, v);
-  const paths = ['M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z', 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z'];
-  if (off) paths.push('M4 4l16 16');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor',
+    'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(k, v);
   for (const d of paths) { const el = document.createElementNS(ns, 'path'); el.setAttribute('d', d); svg.append(el); }
   return svg;
 }
+const eyeIcon = (off) => lineIcon(['M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z', 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', ...(off ? ['M4 4l16 16'] : [])]);
+const noteIcon = () => lineIcon(['M4 4h16v12H8l-4 4z', 'M8 8.5h8', 'M8 12h5']);
+const scissorsIcon = () => lineIcon(['M6 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', 'M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', 'M20 4L8.1 15.9', 'M14.5 14.5L20 20', 'M8.1 8.1L12 12']);
+const dotsIcon = () => lineIcon(['M5 12h.01', 'M12 12h.01', 'M19 12h.01']);
+const trashIcon = () => lineIcon(['M4 6h16', 'M9 6V3.5h6V6', 'M6 6l1 14.5h10L18 6', 'M10 10.5v6', 'M14 10.5v6']);
+const ruleIcon = () => lineIcon(['M13 2.5L4.5 13.5H12l-1 8 8.5-11H12z']);  // a bolt: it happens by itself from now on
+const repeatIcon = () => lineIcon(['M20.5 12a8.5 8.5 0 1 1-2.6-6.1L20.5 8.5', 'M20.5 3.5v5h-5']);
+const bucketIcon = () => lineIcon(['M4.5 9h15l-2 11.5h-11z', 'M5.5 9a6.5 6 0 0 1 13 0']);
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const thisMonth = () => state.today.slice(0, 7);
@@ -104,8 +112,9 @@ function toast(msg, { error = false, action = null, timeout = 4500 } = {}) {
 }
 const fail = (e) => toast(e.message || String(e), { error: true });
 
-function modal(title, body, buttons = []) {
+function modal(title, body, buttons = [], { wide = false } = {}) {
   const d = $('#modal');
+  d.classList.toggle('wide', wide);
   d.replaceChildren(
     h('div', { class: 'modal-head' }, h('h2', {}, title),
       h('button', { class: 'icon', 'aria-label': 'Close', onclick: () => d.close() }, '✕')),
@@ -1110,24 +1119,13 @@ function txRow(t, ctx) {
     h('td', { class: 'txn-cat' }, catCell),
     h('td', { class: 'muted small' }, t.account_name),
     h('td', { class: 'num' }, amountEl(t.amount)),
-    h('td', { class: 'num', style: 'white-space:nowrap' },
+    h('td', { class: 'num' }, h('div', { class: 'row-icons' },
       h('button', { class: 'icon' + (t.notes ? ' on' : ''), title: t.notes ? 'Edit note' : 'Add a note', 'aria-label': t.notes ? 'Edit note' : 'Add a note',
         onclick: () => noteModal(t, save, (u) => tr.replaceWith(txRow(u, ctx))) }, noteIcon()),
       hideBtn,
-      h('button', { class: 'icon', title: 'Split across categories', 'aria-label': 'Split', onclick: () => splitModal(t, () => ctx.reload(t.id)) }, '✂'),
-      h('button', { class: 'icon', title: 'Details', 'aria-label': 'Details', onclick: () => txModal(t, () => ctx.reload(t.id)) }, '⋯')));
+      h('button', { class: 'icon', title: 'Split across categories', 'aria-label': 'Split', onclick: () => splitModal(t, () => ctx.reload(t.id)) }, scissorsIcon()),
+      h('button', { class: 'icon', title: 'Details', 'aria-label': 'Details', onclick: () => txModal(t, () => ctx.reload(t.id)) }, dotsIcon()))));
   return tr;
-}
-
-function noteIcon() {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  for (const [k, v] of Object.entries({ width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-    'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(k, v);
-  for (const d of ['M4 4h16v12H8l-4 4z', 'M8 9h8', 'M8 12h5']) {
-    const p = document.createElementNS(ns, 'path'); p.setAttribute('d', d); svg.append(p);
-  }
-  return svg;
 }
 
 /** Add, change or remove a transaction's note. `save` is the row's saver; `onSaved` repaints the row. */
@@ -1197,17 +1195,17 @@ function txModal(t, onDone) {
     !isNew && h('button', { class: 'danger left', onclick: async () => {
       if (!confirm(`Delete “${t.payee}” (${money(t.amount)})? This can’t be undone.`)) return;
       try { await api('DELETE', `/api/transactions/${t.id}`); close(); toast('Deleted.'); onDone && onDone(); } catch (e) { fail(e); }
-    } }, 'Delete'),
-    !isNew && btn('Make a rule…', () => ruleModal({ match_text: ruleKey(t.original_description || t.payee), category_id: t.category_id, example_amount: t.amount, example_id: t.id })),
-    !isNew && btn('Split…', () => splitModal(t, () => onDone && onDone())),
-    !isNew && btn(t.recurring ? `Recurring: ${t.recurring.how}…` : 'Repeats…', () => repeatsModal(t, onDone)),
-    !isNew && state.categories.some((c) => c.fund) && btn('Put into a bucket…', () => bucketExtraModal({
+    } }, trashIcon(), 'Delete'),
+    !isNew && btn([ruleIcon(), 'Make a rule…'], () => ruleModal({ match_text: ruleKey(t.original_description || t.payee), category_id: t.category_id, example_amount: t.amount, example_id: t.id })),
+    !isNew && btn([scissorsIcon(), 'Split…'], () => splitModal(t, () => onDone && onDone())),
+    !isNew && h('button', { title: t.recurring ? `Already recurring: ${t.recurring.how}` : 'Say it’s recurring, and how often it comes',
+      onclick: () => repeatsModal(t, onDone) }, repeatIcon(), t.recurring ? 'Recurring…' : 'Repeats…'),
+    !isNew && state.categories.some((c) => c.fund) && btn([bucketIcon(), 'Put into a bucket…'], () => bucketExtraModal({
       amount: Math.abs(t.amount), date: t.date, note: t.payee, transaction_id: t.id, out: false,
       counted: (() => { const c = catById(t.category_id); return c && ['expense', 'income'].includes(c.kind) ? c.name : null; })() })),
-    btn('Cancel', () => close()),
-    btn(isNew ? 'Add' : 'Save', save, 'primary'),
+    h('div', { class: 'foot-end' }, btn('Cancel', () => close()), btn(isNew ? 'Add' : 'Save', save, 'primary')),
   ];
-  const close = modal(isNew ? 'Add transaction' : 'Transaction', body, buttons);
+  const close = modal(isNew ? 'Add transaction' : 'Transaction', body, buttons, { wide: !isNew });
 }
 
 function splitModal(t, onSaved) {
