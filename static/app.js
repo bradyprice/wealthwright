@@ -1426,6 +1426,16 @@ async function renderChecklist() {
         x.uncategorized ? h('span', { class: 'muted' }, ` · ${x.uncategorized} uncategorized not counted yet`) : null,
         ' · ', h('a', { href: '#/reports?tab=months' }, 'see the trend'));
     }
+    // A percent of the income since the last time, like tithing.
+    if (x.pct) {
+      const from = x.last ? `since ${shortDate(x.since)}, the last ${x.category}` : `this month (no ${x.category} yet)`;
+      const loose = x.uncategorized ? h('span', { class: 'muted' }, ' · ',
+        h('a', { href: `#/transactions?category_id=none&start=${x.since}` }, `${x.uncategorized} uncategorized deposit${x.uncategorized === 1 ? '' : 's'}`), ' not counted yet') : null;
+      if (!x.amount) return h('div', { class: 'ck-hint ' + (x.ok ? 'ok' : 'todo') }, `${x.ok ? '✓ ' : ''}No income ${from}`, loose);
+      return h('div', { class: 'ck-hint todo' }, 'Give ', h('b', {}, money(x.amount)), `: ${x.pct}% of `,
+        h('a', { href: `#/transactions?category_id=${x.income_ids.join(',')}&start=${x.since}`, title: 'See the income this counts' }, `${money(x.income)} income`),
+        ` ${from}`, loose);
+    }
     // A bucket: what to move out of it, and a way to put money in (or take some out) once, like a bonus.
     const bucket = it.auto && it.auto.startsWith('bucket:') ? Number(it.auto.slice(7)) : null;
     const once = bucket ? [' · ', Object.assign(btn('Put money in once…', () => bucketExtraModal({ category_id: bucket }), 'link'),
@@ -1460,20 +1470,30 @@ async function renderChecklist() {
     freq.value = it.freq;
     const links = h('textarea', { rows: 2, placeholder: 'Links, one per line: Label | https://…', 'aria-label': 'Links' });
     links.value = it.links.map((l) => `${l.label} | ${l.url}`).join('\n');
+    // Items with another live note (or a bucket's) keep it; the rest can work out an amount to give.
+    const [, giveCat, givePct] = /^give:(\d+):(.+)$/.exec(it.auto || '') || [];
+    const canGive = !it.auto || !!giveCat;
+    const pct = h('input', { type: 'number', min: '0.01', max: '100', step: 'any', value: givePct || '10', 'aria-label': 'Percent of income' });
+    const cat = h('select', { 'aria-label': 'Category it goes in' }, h('option', { value: '' }, 'no amount'),
+      state.categories.filter((c) => c.kind === 'expense').map((c) => h('option', { value: String(c.id) }, catLabel(c))));
+    cat.value = giveCat || '';
+    const give = canGive ? h('div', { class: 'ck-give small' }, 'Work out an amount: ', pct, ' % of income since the last ', cat) : null;
+    pct.disabled = !cat.value;
     const save = async () => {
+      pct.disabled = !cat.value;
       const ls = links.value.split('\n').map((x) => x.trim()).filter(Boolean).map((x) => {
         const i = x.lastIndexOf('|');
         return i < 0 ? { label: '', url: x } : { label: x.slice(0, i).trim(), url: x.slice(i + 1).trim() };
       });
-      try { await api('PUT', `/api/checklist/${it.id}`, { text: text.value, freq: freq.value, links: ls }); if (freq.value !== it.freq) render(); it.freq = freq.value; }
+      try { await api('PUT', `/api/checklist/${it.id}`, { text: text.value, freq: freq.value, links: ls, ...(canGive ? { auto: cat.value ? `give:${cat.value}:${pct.value}` : null } : {}) }); if (freq.value !== it.freq) render(); it.freq = freq.value; }
       catch (e) { fail(e); }
     };
-    [text, freq, links].forEach((x) => x.addEventListener('change', save));
+    [text, freq, links, pct, cat].forEach((x) => x.addEventListener('change', save));
     const move = (step) => async () => { try { await api('PUT', `/api/checklist/${it.id}`, { move: step }); render(); } catch (e) { fail(e); } };
     const indent = (on) => async () => { try { await api('PUT', `/api/checklist/${it.id}`, { indent: on }); render(); } catch (e) { fail(e); } };
     if (it.parent_id) freq.disabled = true;  // a sub-item comes up with its main item
     return h('li', {}, h('div', { class: 'ck-row' },
-      h('div', { class: 'ck-edit' }, text, freq, links),
+      h('div', { class: 'ck-edit' }, text, freq, links, give),
       h('div', { style: 'display:flex; flex-direction:column' },
         it.parent_id ? h('button', { class: 'icon', title: 'Make it a main item', 'aria-label': 'Make it a main item', onclick: indent(false) }, '←')
           : h('button', { class: 'icon', title: 'Make it a sub-item of the item above', 'aria-label': 'Make it a sub-item', onclick: indent(true) }, '→'),

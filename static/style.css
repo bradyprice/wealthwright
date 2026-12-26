@@ -277,6 +277,9 @@ td.txn-cat button.link { text-align: left; }
 .checklist .ck-hint.todo { color: var(--text); }
 .checklist .ck-edit { display: grid; grid-template-columns: 1fr 150px; gap: 6px; flex: 1; }
 .checklist .ck-edit textarea { grid-column: 1 / -1; font-size: 13px; }
+.checklist .ck-give { grid-column: 1 / -1; color: var(--muted); }
+.checklist .ck-give input { width: 70px; }
+.checklist .ck-give select { width: auto; max-width: 100%; }
 tr.flash td { animation: flash 1.6s ease-out; }
 @keyframes flash { from { background: color-mix(in srgb, var(--accent) 28%, transparent); } to { background: transparent; } }
 .txn-note { font-size: 12px; color: var(--text); padding: 1px 7px; max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }

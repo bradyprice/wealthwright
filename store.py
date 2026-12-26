@@ -780,6 +780,7 @@ CHECKLIST_HINTS = {  # auto value -> what Wealthwright can tell you about it
     "invest": "Income minus spending (bucket set-asides in, bucket purchases out) for the month",
     "returns": "Purchases and their returns still to review",
 }  # plus "bucket:<category id>": what to move out of that savings bucket
+#    and "give:<category id>:<percent>": that percent of the income since the last transaction in the category
 
 
 def _checklist_periods(day):
@@ -823,7 +824,38 @@ def _checklist_hint(conn, auto, month):
             return {"ok": None, "text": "Set its balance on the Budget page"}
         return {"ok": not f["owed"], "owed": f["owed"], "since": f["drained"],
                 "text": "Nothing spent from it" if not f["owed"] else None}
+    if auto and auto.startswith("give:"):
+        return _to_give(conn, auto)
     return None
+
+
+def _give_parts(auto):
+    """'give:12:10' -> (12, 10.0), or None if it isn't one."""
+    m = re.fullmatch(r"give:(\d+):(\d{1,3}(?:\.\d{1,2})?)", auto or "")
+    return (int(m[1]), float(m[2])) if m and 0 < float(m[2]) <= 100 else None
+
+
+def _to_give(conn, auto):
+    """A percent of the income since money last went out in a category, for tithing and other regular giving.
+    Income dated the same day as that payment counts toward the next one: it usually lands after the giving's done."""
+    cid, pct = _give_parts(auto) or (None, None)
+    tree = Tree(conn)
+    if cid not in tree.cats:
+        return {"ok": None, "text": "Its category is gone. Pick another with Edit list."}
+    ids = tree.family(cid)
+    ph = ",".join("?" * len(ids))
+    counted = "FROM lines l JOIN accounts a ON a.id = l.account_id AND a.track_spending = 1"
+    last = conn.execute(f"SELECT MAX(l.date) {counted} WHERE l.amount < 0 AND l.category_id IN ({ph})", ids).fetchone()[0]
+    since = last or today()[:7] + "-01"  # nothing given yet: this month's income
+    income, n = conn.execute(f"""SELECT COALESCE(SUM(l.amount), 0), COUNT(*) {counted}
+                                   JOIN categories c ON c.id = l.category_id AND c.kind = 'income'
+                                  WHERE l.date >= ?""", (since,)).fetchone()
+    loose = conn.execute(f"SELECT COUNT(*) {counted} WHERE l.category_id IS NULL AND l.amount > 0 AND l.date >= ?",
+                         (since,)).fetchone()[0]
+    amount = (max(income, 0) * round(pct * 100) + 5000) // 10000
+    return {"ok": not amount and not loose, "amount": amount, "income": income, "n": n, "pct": pct, "last": last,
+            "since": since, "category": tree.cats[cid]["name"], "uncategorized": loose,
+            "income_ids": [c["id"] for c in tree.cats.values() if c["kind"] == "income" and not c["parent_id"]]}
 
 
 def to_invest(conn, month):
@@ -874,13 +906,22 @@ def save_checklist_item(conn, data, item_id=None):
             raise UserError("Links need to start with https:// (or #/ for a page in Wealthwright).")
         links.append({"label": (ln.get("label") or "").strip() or "Open", "url": url})
     vals = (text, freq, json.dumps(links) if links else None)
+    auto = data.get("auto") or None
+    if auto and auto.startswith("give:"):
+        parts = _give_parts(auto)
+        if not parts:
+            raise UserError("The percent of income has to be more than 0 and no more than 100.")
+        if not conn.execute("SELECT 1 FROM categories WHERE id=? AND kind='expense'", (parts[0],)).fetchone():
+            raise UserError("Pick the spending category the giving goes in.")
     if item_id:
+        if "auto" in data:
+            conn.execute("UPDATE checklist_items SET auto=? WHERE id=?", (auto, item_id))
         conn.execute("UPDATE checklist_items SET text=?, freq=?, links=? WHERE id=?", vals + (item_id,))
         conn.execute("UPDATE checklist_items SET freq=? WHERE parent_id=?", (freq, item_id))  # sub-items go along
     else:
         order = conn.execute("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM checklist_items").fetchone()[0]
         item_id = conn.execute("INSERT INTO checklist_items(text, freq, links, auto, sort_order) VALUES (?,?,?,?,?)",
-                               vals + (data.get("auto"), order)).lastrowid
+                               vals + (auto, order)).lastrowid
     conn.commit()
     return item_id
 
@@ -1019,6 +1060,8 @@ def delete_category(conn, category_id, move_to=None):
         conn.execute("UPDATE transactions SET category_id=? WHERE category_id=?", (move_to, category_id))
         conn.execute("UPDATE splits SET category_id=? WHERE category_id=?", (move_to, category_id))
         conn.execute("UPDATE rules SET category_id=? WHERE category_id=?", (move_to, category_id))
+        for r in conn.execute("SELECT id, auto FROM checklist_items WHERE auto LIKE ?", (f"give:{int(category_id)}:%",)).fetchall():
+            conn.execute("UPDATE checklist_items SET auto=? WHERE id=?", (f"give:{int(move_to)}:{r['auto'].split(':')[2]}", r["id"]))
     conn.execute("DELETE FROM categories WHERE id=?", (category_id,))
     conn.commit()
 

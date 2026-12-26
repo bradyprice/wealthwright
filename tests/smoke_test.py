@@ -477,6 +477,39 @@ try:
     store.save_checklist_item(c, {"text": "x", "links": [{"label": "bad", "url": "javascript:alert(1)"}]}); check("bad link refused", False)
 except store.UserError:
     check("bad link refused", True)
+# A percent of the income since the last giving (tithing)
+c.execute("savepoint give")
+give_cat = c.execute("select id from categories where name='Giving'").fetchone()[0]
+pay_cat = c.execute("select id from categories where name='Paycheck'").fetchone()[0]
+acct_ = c.execute("select id from accounts where track_spending=1").fetchone()[0]
+c.execute("delete from transactions where category_id=? or date >= '2026-01-01'", (give_cat,))
+def give_txn(day, cents, cat, hidden=0):
+    c.execute("""insert into transactions(account_id, date, original_date, payee, original_description, amount, category_id, hidden, dedupe_key)
+                 values (?,?,?,'x','x',?,?,?,?)""", (acct_, day, day, cents, cat, hidden, f"{day}{cents}{cat}{hidden}"))
+real_today, store.today = store.today, lambda: "2026-03-20"
+hint_ = lambda auto=f"give:{give_cat}:10": store._checklist_hint(c, auto, "2026-02")
+give_txn("2026-02-27", 90000, pay_cat); give_txn("2026-03-06", 100005, pay_cat)
+h_ = hint_(); check("nothing given yet: this month's income", (h_["amount"], h_["last"], h_["since"]) == (10001, None, "2026-03-01"), h_)
+give_txn("2026-03-06", -19000, give_cat); give_txn("2026-03-05", 700000, pay_cat)
+h_ = hint_(); check("same-day income counts toward the next giving, earlier income doesn't", h_["amount"] == 10001 and h_["n"] == 1 and h_["last"] == "2026-03-06", h_)
+give_txn("2026-03-13", 50000, pay_cat); give_txn("2026-03-14", 80000, pay_cat, 1); give_txn("2026-03-15", 2500, give_cat); give_txn("2026-03-16", 3000, None)
+h_ = hint_(); check("hidden left out, a refund isn't a giving, uncategorized deposits pointed out",
+                    (h_["amount"], h_["income"], h_["uncategorized"], h_["last"]) == (15001, 150005, 1, "2026-03-06"), h_)
+check("other percents", hint_(f"give:{give_cat}:2.5")["amount"] == 3750)
+give_txn("2026-03-17", -15001, give_cat)
+h_ = hint_(); check("nothing to give after giving", h_["amount"] == 0 and h_["ok"], h_)
+check("a deleted category says so", "gone" in hint_("give:999999:10")["text"])
+store.today = real_today
+c.execute("rollback to give"); c.execute("release give")
+g_ = store.save_checklist_item(c, {"text": "Give", "auto": f"give:{give_cat}:10"})
+auto_ = lambda: c.execute("select auto from checklist_items where id=?", (g_,)).fetchone()[0]
+store.save_checklist_item(c, {"text": "Give more"}, g_); check("rewording keeps the live note", auto_() == f"give:{give_cat}:10")
+for bad in (f"give:{give_cat}:0", f"give:{give_cat}:101", f"give:{give_cat}:", f"give:{pay_cat}:10", "give:999999:10"):
+    try:
+        store.save_checklist_item(c, {"text": "Give", "auto": bad}, g_); check("bad percent or category refused", False, bad)
+    except store.UserError:
+        check("bad percent or category refused", auto_() == f"give:{give_cat}:10")
+store.save_checklist_item(c, {"text": "Give", "auto": None}, g_); check("the amount can be turned off", auto_() is None)
 c.execute("delete from checklist_items"); c.commit()
 
 import report  # noqa: E402

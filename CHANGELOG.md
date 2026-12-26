@@ -1,5 +1,9 @@
 # What's new
 
+## 0.10.14
+
+- **Know how much to give.** A Checklist item can now work out a percent of your income since the last time you gave, for tithing or other regular giving. On the Checklist, click **Edit list**, then under the item set **Work out an amount** to a percent and the category your giving goes in. The note shows the amount, and links to the income it counts. It starts over once your next gift is imported and categorized.
+
 ## 0.10.13
 
 - **Tag just part of a transaction.** Split it (✂), then click the tag on the line you want. Only that line's amount counts for the tag, in the list's totals, Reports, For taxes and the CSV. The list shows how much it covers, like **HSA · $30.00**. A tag on the whole transaction still covers every line.
