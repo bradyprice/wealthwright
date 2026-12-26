@@ -2421,7 +2421,7 @@ function accountModal(a, onSaved, preset = {}) {
     field('Name', name, 'full'), field('Institution', inst), field('Type', type),
     isNew && field(balLabel, bal), isNew && field('As of', balDate),
     field('Account number (to match downloaded files; for Venmo, the @username)', ext, 'full'),
-    field('Download page link (for the monthly checklist)', link, 'full'),
+    field('Link to its site (Open site on Import and Update balances)', link, 'full'),
     h('label', { class: 'check full' }, track, 'Count this account’s transactions in spending and budgets'),
     !isNew && h('label', { class: 'check full' }, closed, 'Account is closed (keeps its history, stops counting toward net worth)'),
     !isNew && a.type === 'credit_card' && h('div', { class: 'full' }, btn('Statement and due dates…', () => { close(); cardDatesModal(a.id); }, 'link')),
@@ -2459,8 +2459,9 @@ function updateBalancesModal() {
   const row = (a) => {
     const input = h('input', { class: 'money', inputmode: 'decimal', placeholder: a.balance == null ? '0.00' : dollars(a.balance), 'aria-label': `New balance for ${a.name}` });
     inputs.push([a, input]);
-    const old = age(a) > 7;
-    return h('tr', {}, h('td', {}, a.name, h('div', { class: 'muted small' }, isLiability(a.type) ? 'amount owed' : typeLabel(a.type))),
+    const old = age(a) > 7, url = siteFor(a);  // the same link as Import's Downloads list
+    return h('tr', {}, h('td', {}, a.name, h('div', { class: 'muted small' }, isLiability(a.type) ? 'amount owed' : typeLabel(a.type),
+      url ? [' · ', h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Open the site for ${a.name}` }, 'Open site ↗')] : null)),
       h('td', { class: 'num small' }, a.balance == null ? '—' : `${money(a.balance)}`,
         h('div', { class: old ? 'neg' : 'muted' }, !a.balance_date ? 'never set' : old ? `${shortDate(a.balance_date)} · over a week old` : shortDate(a.balance_date))),
       h('td', { class: 'num' }, input));
@@ -2468,7 +2469,7 @@ function updateBalancesModal() {
   const head = () => h('thead', {}, h('tr', {}, h('th', {}, 'Account'), h('th', { class: 'num' }, 'Last'), h('th', { class: 'num' }, 'New')));
   const stale = open.filter((a) => age(a) > 7), fresh = open.filter((a) => age(a) <= 7);
   const close = modal('Update balances', h('div', {},
-    h('p', { style: 'margin-top:0' }, 'Type the balance each site shows today. Leave a box empty to skip it.'),
+    h('p', { style: 'margin-top:0' }, 'Type the balance each site shows today. Leave a box empty to skip it. “Open site” uses the link you saved with “Set link” on Import, or in the account’s Edit window on Accounts.'),
     field('Date', date),
     stale.length ? h('table', { style: 'margin-top:10px' }, head(), h('tbody', {}, stale.map(row)))
       : h('p', { class: 'muted' }, '✓ Every balance is from the last week.'),

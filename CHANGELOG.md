@@ -1,5 +1,9 @@
 # What's new
 
+## 0.10.10
+
+- **Go straight to each site from Update balances.** Each account there now has an **Open site** link, using the link you saved for it with **Set link** on Import. It opens in a new tab, so what you've typed stays put. To add or change a link, use **Set link** on Import or **Edit** on Accounts.
+
 ## 0.10.9
 
 - **Import tells you sooner when an account needs a download.** An account is now due once its newest data is over a week old, however recently you imported it. Before, it could say "done" with data over a month old. It's the same rule the Checklist uses, so the two agree. Accounts where you only keep a balance are due when the balance is over a week old.

@@ -66,7 +66,7 @@ The sidebar is grouped by when you'd use each page: **Every week** (Dashboard, I
 1. Open Wealthwright, go to **Import**, and expand **Downloads**. It lists every account, marks the ones that are due (their newest data is over a week old, however recently you imported it), and links to each site.
 2. On each site, download the month's activity: QFX/OFX (Quicken) where offered, the statement CSV for Venmo, and the **Positions** CSV for Fidelity. You don't need to do anything with the files.
 3. Switch back to Wealthwright. Files in your Downloads folder import themselves (see below).
-4. **Update balances** for accounts without files, such as a 401(k) or a 529: from the checklist item, **Go to…**, Accounts or the Dashboard. Balances over a week old come first; ones updated lately (usually by an import) are folded away.
+4. **Update balances** for accounts without files, such as a 401(k) or a 529: from the checklist item, **Go to…**, Accounts or the Dashboard. Balances over a week old come first; ones updated lately (usually by an import) are folded away. **Open site** beside an account goes to the link you saved for it with **Set link** on Import, or in its **Edit** window on Accounts.
 5. Categorize anything left over, marking anything that repeats as recurring (⋯ → **Repeats…**), then check Budget.
 6. **Budget → Email report…** to send the month's report (see below).
 
