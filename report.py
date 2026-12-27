@@ -8,6 +8,7 @@ from email.message import EmailMessage
 from email.utils import formataddr, getaddresses
 
 import addons
+import reportpdf
 import store
 
 VOICES = {"we": {"We": "We", "we": "we", "our": "our", "Our": "Our", "have": "we've", "are": "We're"},
@@ -36,7 +37,7 @@ def default_month():
     return t.strftime("%Y-%m") if t.day >= 25 else store._month_add(t.strftime("%Y-%m"), -1)
 
 
-def data(conn, month=None, through=None):
+def data(conn, month=None, through=None, details=False):
     """The report for `month`. With `through` (a date in that month), it's a progress report: the month so far."""
     month = month or default_month()
     # Savings categories are shown on their own: "Into savings" is what went to them (a savings bucket counts what
@@ -46,11 +47,13 @@ def data(conn, month=None, through=None):
     sav = store.savings_ids(conn)
     into_savings = sum(r["counted"] for r in full["rows"] if r["kind"] == "expense" and r["category_id"] in sav
                        and (not r["parent_id"] or r["parent_id"] not in sav))
-    funds = [{"name": r["name"], **r["fund"]} for r in full["rows"] if r["fund"]]
+    funds = [{"id": r["category_id"], "name": r["name"], **r["fund"]} for r in full["rows"] if r["fund"]]
     s = store.get_settings(conn)
     extra = {"household": s.get("household") or "", "voice": s.get("report_voice") or "we",
              "parts": [p["id"] for p in addons.layout(conn, "report") if p["on"]],
              "cards": addons.run_cards(conn, "report", full["month"], through or min(store._month_end(full["month"]), store.today()))}
+    if details or s.get("report_details") == "1":  # the attached PDF; made here, while savings lines can still be seen
+        extra["details"] = _details(conn, full, sav)
     if not sav:
         return {**_data(conn, month, through, full, funds, 0), **extra}
     store.leave_out_savings(conn)
@@ -58,6 +61,62 @@ def data(conn, month=None, through=None):
         return {**_data(conn, month, through, store.budget(conn, month), funds, into_savings), **extra}
     finally:
         store.leave_out_savings(conn, False)
+
+
+def _details(conn, full, sav):
+    """Every transaction behind the report's numbers: [{title, groups: [{name, total, parts: [{name, total, rows, note}]}]}].
+    A bucket's part is what was set aside, and its `bucket` is the `id` of the group with what was bought from it.
+    Totals are worked out like the report's, so each category here matches the one in the email."""
+    month = full["month"]
+    lines = {}
+    for r in conn.execute("""SELECT l.category_id, l.date, l.amount, t.payee FROM lines l JOIN transactions t ON t.id = l.transaction_id
+                               JOIN accounts a ON a.id = l.account_id AND a.track_spending = 1
+                              WHERE l.date BETWEEN ? AND ? ORDER BY l.date, t.id""", (month + "-01", store._month_end(month))):
+        lines.setdefault(r["category_id"], []).append({"date": r["date"], "payee": r["payee"], "amount": -r["amount"]})
+    spend = [r for r in full["rows"] if r["kind"] == "expense"]
+    kids = {}
+    for r in spend:
+        if r["parent_id"]:
+            kids.setdefault(r["parent_id"], []).append(r)
+
+    def part(r, name):
+        if r["fund"]:
+            spent = any(lines.get(i) for i in store._fund_family(conn, r["category_id"]))
+            return {"category_id": r["category_id"], "name": f"{name} (set aside)", "total": r["counted"], "rows": [], "bucket": r["category_id"] if spent else None,
+                    "note": "Money put in. What was bought from this bucket is listed further down." if spent
+                    else "Money put in. Nothing was bought from this bucket."}
+        rows = lines.get(r["category_id"], [])
+        return {"category_id": r["category_id"], "name": name, "total": sum(x["amount"] for x in rows), "rows": rows, "note": ""}
+
+    def group(r, subs):
+        parts = [part(r, r["name"])]
+        if not r["fund"] and subs:
+            parts = [part(k, k["name"]) for k in subs] + [part(r, "No sub-category")]
+        parts = sorted((p for p in parts if p["rows"] or p["total"]), key=lambda p: -p["total"])
+        return {"category_id": r["category_id"], "name": r["name"], "total": sum(p["total"] for p in parts), "parts": parts}
+
+    def groups(rows, keep):
+        found = [group(r, [k for k in kids.get(r["category_id"], []) if keep(k)]) for r in rows]
+        return sorted((g for g in found if g["parts"]), key=lambda g: -g["total"])
+
+    tops = [r for r in spend if not r["parent_id"]]
+    out = [("By category", groups([r for r in tops if r["category_id"] not in sav], lambda k: k["category_id"] not in sav))]
+    bought = []
+    for r in spend:
+        if r["fund"]:
+            rows = sorted((x for i in store._fund_family(conn, r["category_id"]) for x in lines.get(i, [])), key=lambda x: x["date"])
+            if rows:
+                total = sum(x["amount"] for x in rows)
+                bought.append({"id": r["category_id"], "name": r["name"], "head": f"Bought from {r['name']}", "total": total, "parts": [{"name": r["name"], "total": total, "rows": rows, "note": ""}]})
+    out.append(("Spent from savings buckets", bought))
+    out.append(("Into savings", groups([r for r in spend if r["category_id"] in sav and (not r["parent_id"] or r["parent_id"] not in sav)],
+                                       lambda k: True)))
+    loose = lines.get(None, [])
+    if loose:
+        total = sum(x["amount"] for x in loose)
+        out.append(("Not categorized yet", [{"name": "Uncategorized", "total": total,
+                                             "parts": [{"name": "Uncategorized", "total": total, "rows": loose, "note": ""}]}]))
+    return [{"title": t, "groups": g} for t, g in out if g]
 
 
 def _data(conn, month, through, b, funds, into_savings):
@@ -76,10 +135,10 @@ def _data(conn, month, through, b, funds, into_savings):
         budget = r["budget"] or sum(k["budget"] or 0 for k in kids) or None
         if not r["counted"] and not budget:
             continue
-        subs = [{"name": k["name"] + (" (set aside)" if k["fund"] else ""), "budget": k["budget"], "actual": k["counted"],
+        subs = [{"id": k["category_id"], "name": k["name"] + (" (set aside)" if k["fund"] else ""), "budget": k["budget"], "actual": k["counted"],
                  "prev": prev_actual.get(k["category_id"], 0)}
                 for k in kids if k["counted"] or k["budget"]]
-        cats.append({"name": r["name"] + (" (set aside)" if r["fund"] else ""), "budget": budget, "actual": r["counted"],
+        cats.append({"id": r["category_id"], "name": r["name"] + (" (set aside)" if r["fund"] else ""), "budget": budget, "actual": r["counted"],
                      "prev": prev_actual.get(r["category_id"], 0), "subs": subs})
         # Over budget is judged at the level the budget was set.
         if r["budget"]:
@@ -185,7 +244,129 @@ def _ordered(parts, d):
     return "".join({**parts, **cards}.get(p, "") for p in d["parts"])
 
 
-def render_html(d, note=""):
+def _tap(head, body):
+    """One line that opens when it's tapped, in Gmail's dynamic email."""
+    return f'<section><header class="h">{head}</header><div class="in">{body}</div></section>'
+
+
+def _tap_rows(rows):
+    e = html.escape
+    return "<table>" + "".join(f'<tr><td class="d">{_day(r["date"])}</td><td>{e(r["payee"] or "")}</td>'
+                               f'<td class="n{" back" if r["amount"] < 0 else ""}">{money(r["amount"], False)}</td></tr>' for r in rows) + "</table>"
+
+
+def _tap_part(p, bought):
+    """The transactions behind one category; for a bucket, what was bought from it."""
+    if p is None:
+        return "<p>Nothing here this month.</p>"
+    if "bucket" not in p:
+        return _tap_rows(p["rows"]) if p["rows"] else "<p>Nothing here this month.</p>"
+    if p["bucket"] is None:
+        return f'<p>{html.escape(p["note"])}</p>'
+    b = bought[p["bucket"]]
+    return f'<p>Money put in. Bought from this bucket: {money(b["total"], False)}</p>' + _tap_rows(b["parts"][0]["rows"])
+
+
+def _tap_sections(d, whole):
+    """The By category and Savings buckets sections, with every line opening onto its transactions. `whole`: a category
+    with sub-categories opens onto all of theirs too (they're also under each one, so it's left out if it won't fit)."""
+    e = html.escape
+    titles = {s["title"]: s["groups"] for s in d["details"]}
+    groups = {g["category_id"]: g for g in titles.get("By category", [])}
+    parts = {(g["category_id"], p["category_id"]): p for g in groups.values() for p in g["parts"]}
+    bought = {g["id"]: g for g in titles.get("Spent from savings buckets", [])}
+    arrow = '<span class="a">&#9656;</span>&nbsp;'
+
+    def line(kind, name, actual, budget, bar=True):
+        color = RED if budget and actual > budget else ""
+        return (f'<table class="{kind}"><tr><td>{arrow}{e(name)}</td><td class="n"{f" style={chr(34)}color:{color}{chr(34)}" if color else ""}>{money(actual)}</td>'
+                f'<td class="b">{money(budget) if budget else ("&mdash;" if kind == "c" else "")}</td></tr></table>'
+                + (_bar(actual, budget) if bar and budget else ""))
+    out = []
+    for c in d["categories"]:
+        g = groups.get(c["id"])
+        if not g:
+            body = _tap_part(None, bought)
+        elif len(g["parts"]) == 1 and not c["subs"]:
+            body = _tap_part(g["parts"][0], bought)
+        elif whole:
+            body = "".join(f'<div class="s"><b>{e(p["name"])}</b></div>' + _tap_part(p, bought) for p in g["parts"])
+        else:
+            own = parts.get((c["id"], c["id"]))
+            body = "<p>Tap a line below to see its transactions.</p>" + (_tap_part(own, bought) if own else "")
+        out.append(_tap(line("c", c["name"], c["actual"], c["budget"]), body))
+        out += [_tap(line("k", s["name"], s["actual"], s["budget"], False), _tap_part(parts.get((c["id"], s["id"])), bought)) for s in c["subs"]]
+    # expand-single-section isn't used: opening one line shouldn't make the page jump by closing another
+    sections = {"categories": f"""<tr><td style="padding:18px 28px 0">
+<div style="font-size:16px;font-weight:700">By category</div>
+<div style="font-size:13px;color:{MUTED};margin:2px 0 6px">Tap a line to see its transactions.</div>
+<amp-accordion animate>{''.join(out)}</amp-accordion></td></tr>"""} if out else {}
+    if d.get("funds"):
+        def cells(vals):
+            return "".join(f'<td class="n"{f" style={chr(34)}{css}{chr(34)}" if css else ""}>{v}</td>' for v, css in vals)
+        rows = []
+        for f in d["funds"]:
+            whole_ = lambda v: "&mdash;" if v is None else money(v)
+            head = (f'<table class="f"><tr><td class="w">{arrow}{e(f["name"])}</td>' + cells((
+                (whole_(f["start"]), f"color:{MUTED}"), (("+" if f["added"] else "") + whole_(f["added"]), f"color:{GREEN}"),
+                (("&minus;" if f["spent"] else "") + whole_(f["spent"]), f"color:{RED if f['spent'] else MUTED}"),
+                (whole_(f["end"]), "font-weight:700"))) + "</tr></table>")
+            b = bought.get(f["id"])
+            rows.append(_tap(head, _tap_rows(b["parts"][0]["rows"]) if b else "<p>Nothing was bought from this bucket.</p>"))
+        top = ('<table class="f t"><tr><td class="w"></td>' + "".join(f'<td class="n">{x}</td>' for x in ("Start", "Put in", "Spent", "Balance")) + "</tr></table>")
+        sections["buckets"] = f"""<tr><td style="padding:18px 28px 0">
+<div style="font-size:16px;font-weight:700;margin-bottom:4px">Savings buckets</div>{top}
+<amp-accordion animate>{''.join(rows)}</amp-accordion>{_from_funds(d)}</td></tr>"""
+    return sections
+
+
+def _from_funds(d):
+    w = VOICES.get(d["voice"], VOICES["we"])
+    return (f'<div style="font-size:12px;color:{MUTED};margin-top:6px">{w["We"]} spent {money(d["from_funds"])} from the buckets this month; '
+            f'that comes out of money already set aside, so it isn\'t counted above.</div>') if d["from_funds"] else ""
+
+
+DYNAMIC_HEAD = f"""<!doctype html><html amp4email data-css-strict><head><meta charset="utf-8">
+<script async src="https://cdn.ampproject.org/v0.js"></script>
+<script async custom-element="amp-accordion" src="https://cdn.ampproject.org/v0/amp-accordion-0.1.js"></script>
+<style amp4email-boilerplate>body{{visibility:hidden}}</style><style amp-custom>
+amp-accordion>section>header.h{{background:#fff;border:0;padding:0;margin:0;cursor:pointer;color:{INK}}}
+.h table,.in table,.t{{width:100%;border-collapse:collapse}}
+.c{{border-top:1px solid {LINE};margin-top:6px}}
+.c td{{padding:10px 0 4px;font-size:14px;font-weight:600}}
+.k td{{padding:4px 0;font-size:13px;color:{MUTED}}}
+.k td:first-child{{padding-left:12px}}
+.n{{text-align:right;white-space:nowrap}}
+.c .b,.k .b{{width:62px;text-align:right;font-weight:400;font-size:12px;color:{MUTED}}}
+.a{{display:inline-block;color:{GREEN};font-size:12px}}
+section[expanded] .a{{transform:rotate(90deg)}}
+.f{{table-layout:fixed;border-top:1px solid {LINE}}}
+.f td{{padding:7px 0 7px 4px;font-size:13px}}
+.f .w{{width:30%;padding-left:0}}
+.t{{border-top:0}}
+.t td{{font-size:11px;color:{MUTED};padding-bottom:2px}}
+.in{{padding:2px 0 10px 12px}}
+.in table{{background:{BG}}}
+.in td{{padding:6px 8px;font-size:13px;border-top:1px solid #fff;vertical-align:top}}
+.in p{{font-size:13px;color:{MUTED};margin:4px 0 6px}}
+.s{{font-size:13px;color:{GREEN};margin:8px 0 4px}}
+.d{{width:46px;color:{MUTED};white-space:nowrap}}
+.back{{color:{GREEN}}}
+</style></head>"""
+DYNAMIC_MAX = 100_000  # bytes; Gmail shows the ordinary email instead of a dynamic one that's too long
+
+
+def render_dynamic(d, note=""):
+    """The email as Gmail's dynamic email (AMP): each category opens onto its transactions when it's tapped. Gmail shows
+    it for 30 days to people who've allowed the sender; everyone else gets render_html()'s. None if it's too long."""
+    for whole in (True, False):
+        out = render_html(d, note, _tap_sections(d, whole))
+        if len(out.encode()) <= DYNAMIC_MAX:
+            return out
+
+
+def render_html(d, note="", dynamic=None):
+    """`dynamic`: sections to use instead of the ordinary ones, for render_dynamic()."""
     e = html.escape
     w = VOICES.get(d["voice"], VOICES["we"])
     budget, spent = d["budget"], d["spending"]
@@ -211,8 +392,9 @@ def render_html(d, note=""):
     if d.get("funds") and d["set_aside"]:
         headline += f" That includes the <b>{money(d['set_aside'])}</b> {w['we']} put into {w['our']} savings buckets."
 
-    parts = [f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>{e(d['label'])} spending</title></head>
+    head = DYNAMIC_HEAD if dynamic is not None else f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>{e(d['label'])} spending</title></head>"""
+    parts = [f"""{head}
 <body style="margin:0;padding:0;background:{BG}">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:{BG}"><tr><td align="center" style="padding:24px 12px">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:14px;font-family:{FONT};color:{INK}">
@@ -252,6 +434,8 @@ def render_html(d, note=""):
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0">{items}</table></td></tr>"""
 
     # Category table
+    hint = (f'<div style="font-size:13px;line-height:1.5;margin-top:12px;padding:10px 14px;background:{BG};border-radius:8px">'
+            f'Want to see what\'s behind a number? Open the attached <b>{e(details_name(d))}</b> and tap a category.</div>') if d.get("details") else ""
     rows = []
     for c in d["categories"]:
         color = RED if c["budget"] and c["actual"] > c["budget"] else INK
@@ -269,7 +453,7 @@ def render_html(d, note=""):
 <div style="font-size:16px;font-weight:700;margin-bottom:4px">By category</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
 <tr><td style="font-size:11px;color:{MUTED};padding-bottom:4px"></td><td align="right" style="font-size:11px;color:{MUTED};padding-bottom:4px">Spent</td><td align="right" style="font-size:11px;color:{MUTED};padding:0 0 4px 10px">Budget</td></tr>
-{''.join(rows)}</table></td></tr>"""
+{''.join(rows)}</table>{hint}</td></tr>"""
 
     if d.get("funds"):
         def cell(v, sign="", color=INK, bold=False):
@@ -281,11 +465,9 @@ def render_html(d, note=""):
                         + cell(f["end"], bold=True) + "</tr>" for f in d["funds"])
         head = "".join(f'<td align="right" style="font-size:11px;color:{MUTED};padding:0 0 4px 10px">{h}</td>'
                        for h in ("Start", "Put in", "Spent", "Balance"))
-        note_ = (f'<div style="font-size:12px;color:{MUTED};margin-top:6px">{w["We"]} spent {money(d["from_funds"])} from the buckets this month; '
-                 f'that comes out of money already set aside, so it isn\'t counted above.</div>') if d["from_funds"] else ""
         sections["buckets"] = f"""<tr><td style="padding:18px 28px 0">
 <div style="font-size:16px;font-weight:700;margin-bottom:4px">Savings buckets</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td></td>{head}</tr>{items}</table>{note_}</td></tr>"""
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td></td>{head}</tr>{items}</table>{_from_funds(d)}</td></tr>"""
 
     if d["top"]:
         items = "".join(f'<tr><td style="padding:5px 0;font-size:14px">{e(t["payee"])}'
@@ -295,14 +477,26 @@ def render_html(d, note=""):
         sections["top"] = f"""<tr><td style="padding:18px 28px 0">
 <div style="font-size:16px;font-weight:700;margin-bottom:4px">Biggest purchases</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0">{items}</table></td></tr>"""
-    parts.append(_ordered(sections, d))
+    parts.append(_ordered({**sections, **(dynamic or {})}, d))
 
     foot = f"Transfers between {w['our']} accounts, reimbursements and hidden transactions aren't counted as spending."
+    if d.get("details") and "categories" not in d["parts"]:
+        foot = f"Every transaction is in the attached <b>{e(details_name(d))}</b>. " + foot
     if d["uncategorized"]["count"]:
         foot += f" {d['uncategorized']['count']} uncategorized transaction(s) ({money(d['uncategorized']['outflow'])}) aren't included."
     parts.append(f"""<tr><td style="padding:22px 28px 26px;font-size:12px;color:{MUTED};line-height:1.5">{foot}</td></tr>
 </table></td></tr></table></body></html>""")
     return "".join(parts)
+
+
+def details_name(d):
+    return f"{d['label']} transactions.pdf"
+
+
+def details_pdf(d):
+    """The attached PDF: the transactions behind each number."""
+    return reportpdf.build(f"{d['label']}{' so far' if d.get('through') else ''}: transactions", d["details"],
+                           lambda cents: money(cents, False), _day)
 
 
 def render_text(d, note=""):
@@ -328,6 +522,8 @@ def render_text(d, note=""):
                 "  " + ", ".join(card_value(v, k["format"]) for v, k in zip(r, c["columns"])) for r in c["rows"][:40]]
     for p in d["parts"]:
         lines += parts.get(p, [])
+    if d.get("details"):
+        lines += ["", f"Every transaction is in the attached {details_name(d)}."]
     return "\n".join(lines) + "\n"
 
 
@@ -343,7 +539,7 @@ def subject(d):
     return s + (f" of {money(d['budget'])} budget" if d["budget"] else "")
 
 
-def message(d, to, note="", sender=None):
+def message(d, to, note="", sender=None, dynamic=True):
     msg = EmailMessage()
     addrs = [formataddr((n, a)) for n, a in getaddresses([to or ""]) if "@" in a]
     if addrs:
@@ -352,12 +548,17 @@ def message(d, to, note="", sender=None):
         msg["From"] = sender
     msg["Subject"] = subject(d)
     msg.set_content(render_text(d, note))
+    tap = render_dynamic(d, note) if dynamic and d.get("details") else None
+    if tap:  # it has to come before the ordinary one: apps that don't know it show the last version they understand
+        msg.add_alternative(tap, subtype="x-amp-html")
     msg.add_alternative(render_html(d, note), subtype="html")
+    if d.get("details"):
+        msg.add_attachment(details_pdf(d), maintype="application", subtype="pdf", filename=details_name(d))
     return msg
 
 
 def eml(d, to, note=""):
     """An unsent draft: Outlook and most mail apps open it ready to edit and send."""
-    msg = message(d, to, note)
+    msg = message(d, to, note, dynamic=False)
     msg["X-Unsent"] = "1"
     return msg.as_bytes()

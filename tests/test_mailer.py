@@ -231,6 +231,38 @@ check("sending one by hand leaves the list alone", FakeSMTP.sent[0]["To"] == "ki
       and store.get_settings(c)["report_to"] == "sam@example.com, alex@example.com")
 mailer.send(c, "2026-11", smtp=FakeSMTP, how="auto")
 check("an automatic one goes to everyone on the list", FakeSMTP.sent[1]["To"] == "sam@example.com, alex@example.com", FakeSMTP.sent[1]["To"])
+
+# With the transactions in it, each person gets their own copy
+store.save_settings(c, {"report_details": "1"})
+FakeSMTP.sent.clear()
+res = mailer.send(c, "2026-11", smtp=FakeSMTP, how="auto")
+check("each person gets their own copy", [m["To"] for m in FakeSMTP.sent] == ["sam@example.com", "alex@example.com"]
+      and res == "sam@example.com, alex@example.com" and all("text/x-amp-html" in [p.get_content_type() for p in m.walk()] for m in FakeSMTP.sent), res)
+
+
+class HalfSMTP(FakeSMTP):
+    bad = ("sam@example.com",)
+
+    def send_message(self, msg):
+        if msg["To"] in self.bad:
+            raise smtplib.SMTPDataError(550, b"no such person")
+        super().send_message(msg)
+
+
+FakeSMTP.sent.clear()
+res = mailer.send(c, "2026-11", smtp=HalfSMTP, how="auto")
+row = dict(c.execute("SELECT * FROM report_log WHERE kind = 'month' AND period = '2026-11'").fetchone())
+check("if one doesn't go, the others do and the list says who missed it", res == row["sent_to"] == "alex@example.com" and "sam@example.com" in row["error"], row)
+HalfSMTP.bad = ("sam@example.com", "alex@example.com")
+try:
+    mailer.send(c, "2026-11", smtp=HalfSMTP, how="auto")
+    check("if none go, it's an error, so it's tried again", False)
+except UserError:
+    check("if none go, it's an error, so it's tried again", True)
+mailer.send(c, "2026-11", smtp=FakeSMTP, how="auto")
+check("a later one that goes to everyone clears the error", c.execute("SELECT error FROM report_log WHERE kind = 'month' AND period = '2026-11'").fetchone()[0] is None)
+store.save_settings(c, {"report_details": ""})
+
 store.save_settings(c, {"report_to": ""})
 mailer.send(c, "2026-11", to="sam@example.com", smtp=FakeSMTP)
 check("the first one sets the list", store.get_settings(c)["report_to"] == "sam@example.com")

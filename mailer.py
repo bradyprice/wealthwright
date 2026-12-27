@@ -23,6 +23,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from email.utils import formataddr, getaddresses
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -327,21 +328,39 @@ def send(conn, month, note="", to=None, smtp=_smtp, through=None, test=False, ho
     msg = report.message(d, to, note, sender=user)
     if not msg["To"]:
         raise UserError("That doesn't look like an email address.")
+    # Gmail only opens categories inside the email when the sender isn't also on the To line, so with the transactions
+    # in it, each person gets their own copy.
+    each = [formataddr(x) for x in getaddresses([msg["To"]])] if d.get("details") else []
+    msgs = [report.message(d, x, note, sender=user) for x in each] if len(each) > 1 else [msg]
     if test:
-        subject = msg["Subject"]
-        del msg["Subject"]
-        msg["Subject"] = f"Test: {subject}"
+        for m in msgs:
+            subject = m["Subject"]
+            del m["Subject"]
+            m["Subject"] = f"Test: {subject}"
+    gone, missed = [], []
+
+    def each_one(deliver):
+        for m in msgs:
+            try:
+                deliver(m)
+                gone.append(m["To"])
+            except (UserError, OSError) as e:
+                if not gone and m is msgs[-1]:  # nobody got it, so it's tried again later
+                    raise
+                missed.append((m["To"], str(e)))
     if method(s) == "google":
-        _send_google(msg)
+        each_one(_send_google)
     else:
         try:
             with smtp() as server:
                 _login(server, user, load_password())
-                server.send_message(msg)
+                each_one(server.send_message)
         except OSError as e:
-            raise UserError(f"Couldn't reach Gmail: {e}")
+            if not gone:
+                raise UserError(f"Couldn't reach Gmail: {e}")
+    sent_to = ", ".join(gone)
     if test:
-        return msg["To"]
+        return sent_to
     if not (s.get("report_to") or "").strip():  # the first one sets who they go to; later ones by hand don't change it
         store.save_settings(conn, {"report_to": to})
     if through:  # a progress report: remembered by its date, so each scheduled day goes once
@@ -349,8 +368,9 @@ def send(conn, month, note="", to=None, smtp=_smtp, through=None, test=False, ho
     else:
         store.save_settings(conn, {"report_last_sent": max(s.get("report_last_sent") or "", d["month"])})
     _log(conn, "progress" if through else "month", (period or through) if through else d["month"],
-         error=None, sent_at=dt.datetime.now().isoformat(timespec="minutes"), sent_to=msg["To"], how=how)
-    return msg["To"]
+         error="; ".join(f"It didn't go to {who}: {why}" for who, why in missed) or None,
+         sent_at=dt.datetime.now().isoformat(timespec="minutes"), sent_to=sent_to, how=how)
+    return sent_to
 
 
 # ---------------------------------------------------------------- automatic sending

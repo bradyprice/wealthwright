@@ -42,7 +42,7 @@ Your data stays put unless you turn something on. There are no analytics, and no
 | What | When | What it sends |
 |---|---|---|
 | Chart.js, the code that draws the charts | When the page opens | Nothing about your money. It comes from cdnjs, and your browser refuses it unless it's the exact file expected. |
-| The emailed report | If you connect Gmail | The report, from your Gmail to the people you choose |
+| The emailed report | If you connect Gmail | The report, from your Gmail to the people you choose, with your transactions for the month if you tick that |
 | SimpleFIN | If you pay for it and connect it | Your access key, to fetch your transactions |
 | An AI app | If you copy something into one or turn on the connector | What you copy, or what the access level you choose allows |
 | Looking for new versions | Once a day while it's open, unless you turn it off | A question to GitHub, where Wealthwright is published, for the newest version number; then the installer, if there's a newer one. GitHub sees your IP address, never anything about your money. |
@@ -262,7 +262,11 @@ A credit card payment shows up twice: money out of checking and a payment into t
 
 ## Monthly report email
 
-**Budget → Email report…** (or **Reports → Emailed report**) shows a preview, headed with your household's name: spending vs. budget, what went over, each category and its sub-categories, income, savings, and the biggest purchases. Add a note if you like, enter who it goes to (saved for next month), and click **Send now**.
+**Budget → Email report…** (or **Reports → Emailed report**) shows a preview, headed with your household's name: spending vs. budget, what went over, each category and its sub-categories, income, savings, and the biggest purchases. Add a note if you like, enter who it goes to, and click **Send now**.
+
+To let someone look behind the numbers, tick **Include the transactions behind each category** on **Reports → Emailed report**. They come in an attached PDF, so the email stays the same length. Its first page lists the categories; tapping one goes to its transactions. Everyone the report goes to can then see every purchase, except transactions you've hidden. It's off to begin with.
+
+In Gmail, the email itself can open: tap a category and its transactions appear under it. Gmail only does this for senders each person has allowed, so everyone who gets the report sets it once, on a computer: **Settings → See all settings → General → Dynamic email**, tick **Enable dynamic email**, then **Developer settings**, add the address the report comes from, and **Save Changes**. A copy you send to yourself stays the ordinary email with the PDF, because Gmail won't open its own sender's mail this way. It lasts 30 days from when the email arrives. After that, in other mail apps, and in forwarded copies, it's the ordinary email with the PDF.
 
 ### Connect Gmail (once)
 

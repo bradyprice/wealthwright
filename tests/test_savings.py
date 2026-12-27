@@ -3,12 +3,14 @@
 Run from anywhere: python tests/test_savings.py
 """
 import datetime as dt
+import re
 import sys
 import tempfile
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP))
+import pdftext  # noqa: E402
 import report  # noqa: E402
 import store  # noqa: E402
 
@@ -127,6 +129,65 @@ check("report: left over is income minus both", r["saved"] == 500000 - 30000 - 5
 html = report.render_html(r)
 check("report: an Into savings tile", "Into savings" in html and "Left over" in html)
 check("report leaves the connection as it was", any(x["category_id"] == roth for x in store.budget(c, month)["rows"]))
+
+# The attached PDF: each category's transactions add up to the number in the email.
+def matches(what):
+    d = report.data(c, month, details=True)
+    s = {x["title"]: x["groups"] for x in d["details"]}
+    check(f"{what}: categories match the email", {g["name"]: g["total"] for g in s["By category"]}
+          == {x["name"].replace(" (set aside)", ""): x["actual"] for x in d["categories"] if x["actual"]}, s)
+    check(f"{what}: savings match", sum(g["total"] for g in s.get("Into savings", [])) == d["into_savings"], s)
+    check(f"{what}: buckets match", sum(g["total"] for g in s.get("Spent from savings buckets", [])) == d["from_funds"], s)
+    return d, s
+
+
+matches("PDF with a savings sub-category")
+store.save_fund(c, travel, {"fund": True, "monthly": 10000})
+acct_ = c.execute("SELECT id FROM accounts WHERE track_spending = 1").fetchone()[0]
+trip = store.create_transaction(c, {"account_id": acct_, "date": month + "-02", "payee": "Кафе (Paris) \\ Café", "amount": -4321, "category_id": travel})
+back = store.create_transaction(c, {"account_id": acct_, "date": month + "-03", "payee": "Refund", "amount": 1000, "category_id": travel})
+many = [store.create_transaction(c, {"account_id": acct_, "date": month + "-04", "payee": f"Shop number {i} with quite a long name that goes on and on past the edge",
+                                     "amount": -100 - i, "category_id": None}) for i in range(60)]
+d, s = matches("PDF with a bucket")
+check("PDF: what isn't categorized is listed too", len(s["Not categorized yet"][0]["parts"][0]["rows"]) == d["uncategorized"]["count"] == 60)
+pdf = report.details_pdf(d)
+text = "\n".join("  ".join(k.text for k in line) for page in pdftext.extract(pdf)[1] for line in page)
+check("PDF opens and lists the purchases", "Bought from Travel" in text and "(Paris) \\ Café" in text and "$43.21" in text and "-$10.00" in text, text[:900])
+check("PDF: a long list goes on to the next page", "Uncategorized (continued)" in text and "Shop number 59" in text)
+check("PDF: every link goes to a page that's there", pdf.count(b"/Subtype /Link") > 5
+      and all(b"%d 0 obj\n<< /Type /Page " % int(n) in pdf for n in re.findall(rb"/Dest \[(\d+) 0 R", pdf)))
+start = int(pdf.split(b"startxref\n")[1].split()[0])
+check("PDF's own index is right", all(pdf[int(o):].startswith(b"%d 0 obj" % (i + 1))
+      for i, o in enumerate(re.findall(rb"(\d{10}) 00000 n", pdf[start:]))))
+check("transactions only go when it's turned on", "details" not in report.data(c, month) and "x-amp-html" not in str(report.message(report.data(c, month), "a@example.com"))
+      and not list(report.message(report.data(c, month), "a@example.com").iter_attachments()))
+store.save_settings(c, {"report_details": "1"})
+d = report.data(c, month)
+msg = report.message(d, "a@example.com")
+att = list(msg.iter_attachments())
+kinds = [p.get_content_type() for p in msg.walk()]
+check("Gmail's tap-to-open version comes between the plain and ordinary ones", kinds == ["multipart/mixed", "multipart/alternative",
+      "text/plain", "text/x-amp-html", "text/html", "application/pdf"], kinds)
+tap = report.render_dynamic(d, "<b>hi</b>")
+check("tap-to-open: every transaction in the PDF is in it", all(report.html.escape(r["payee"]) in tap for s_ in d["details"] if s_["title"] in
+      ("By category", "Spent from savings buckets") for g in s_["groups"] for p in g["parts"] for r in p["rows"]))
+check("tap-to-open: everything starts closed, and the note is escaped", " expanded>" not in tap and "&lt;b&gt;hi" in tap)
+check("tap-to-open: each section is a header and one block", tap.count("<section>") == tap.count('<header class="h">') == tap.count('</header><div class="in">'))
+check("tap-to-open: none of what Gmail refuses", not any(x in tap for x in ("<title", "viewport", "!important", "onclick", "<iframe")))
+was = report.DYNAMIC_MAX
+report.DYNAMIC_MAX = 10
+check("too long for Gmail: just the ordinary email", report.render_dynamic(d) is None and "text/x-amp-html" not in
+      [p.get_content_type() for p in report.message(d, "a@example.com").walk()])
+report.DYNAMIC_MAX = was
+check("a draft to open in a mail app is the ordinary email", b"x-amp-html" not in report.eml(d, "a@example.com"))
+check("turned on, it's attached and the email says so", len(att) == 1 and att[0].get_content_type() == "application/pdf"
+      and att[0].get_filename() == report.details_name(d) and att[0].get_content().startswith(b"%PDF")
+      and report.details_name(d) in report.render_html(d) and report.details_name(d) in report.render_text(d))
+store.save_settings(c, {"report_details": ""})
+c.execute("DELETE FROM transactions WHERE payee LIKE 'Shop number%' OR payee = 'Refund' OR payee LIKE '%Paris%'")
+store.save_fund(c, travel, {"fund": False})
+c.commit()
+
 store.save_category(c, {"savings": False}, roth)
 r = report.data(c, month)
 check("report without savings categories is unchanged", r["into_savings"] == 0 and r["spending"] == 80000

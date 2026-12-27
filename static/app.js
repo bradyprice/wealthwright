@@ -2270,6 +2270,7 @@ async function reportModal(month) {
   const subject = h('div', { class: 'small muted' });
   const frame = h('iframe', { title: 'Report preview', sandbox: 'allow-same-origin allow-modals',
     style: 'width:100%; height:440px; border:1px solid var(--line); border-radius:10px; background:#f4f5f2' });
+  const attached = h('p', { class: 'small', style: 'margin:8px 0 0' });
   let seq = 0;
   const refresh = debounce(async () => {
     const mine = ++seq;
@@ -2278,6 +2279,7 @@ async function reportModal(month) {
       if (mine !== seq) return;
       frame.srcdoc = r.html;
       subject.textContent = 'Subject: ' + r.subject;
+      attached.replaceChildren(...(r.attached ? ['Attached: ', h('a', { href: `/api/report/transactions.pdf?month=${r.month}` }, r.attached)] : []));
     } catch (e) { fail(e); }
   }, 300);
   monthSel.addEventListener('change', refresh);
@@ -2309,10 +2311,10 @@ async function reportModal(month) {
   const canSend = !!settings.report_from;
   const close = modal('Email the monthly report', h('div', {},
     h('div', { class: 'form' }, field('Month', monthSel), field('Send to', to), field('Note (optional)', note, 'full')),
-    h('div', { style: 'margin:12px 0 6px' }, subject), frame,
+    h('div', { style: 'margin:12px 0 6px' }, subject), frame, attached,
     h('p', { class: 'muted small' }, canSend
-      ? `“Send now” emails it from ${settings.report_from}. “Download email draft” saves an .eml file to open and send from your mail app instead. The address is saved for next month.`
-      : 'This downloads an email draft (.eml) that’s already addressed with the report inside. Open it and it appears in your mail app ready to send. To send straight from Wealthwright, connect Gmail in the setup guide or on Reports → Emailed report. The address is saved for next month.')), [
+      ? `“Send now” emails it from ${settings.report_from}. “Download email draft” saves an .eml file to open and send from your mail app instead.`
+      : 'This downloads an email draft (.eml) that’s already addressed with the report inside. Open it and it appears in your mail app ready to send. To send straight from Wealthwright, connect Gmail in the setup guide or on Reports → Emailed report.')), [
     h('button', { class: 'left', onclick: () => frame.contentWindow && frame.contentWindow.print() }, 'Print / save as PDF'),
     btn('Close', () => close()),
     btn('Download email draft', download, canSend ? '' : 'primary'),
@@ -2326,7 +2328,7 @@ function reportHistory(st) {
   const LOOK = { sent: ['ok', 'Sent'], waiting: ['warn', 'Waiting'], due: ['warn', 'Going out'], scheduled: ['', 'Coming up'], missed: ['bad', 'Not sent'],
     failed: ['bad', 'Failed'], empty: ['', 'Nothing to send'] };
   const why = (i) => ({
-    sent: i.sent_at ? `${at(i.sent_at)}${i.how === 'you' ? ', by you' : ''}${i.sent_to ? `, to ${i.sent_to}` : ''}${i.waited && i.how === 'auto' ? `. It waited for ${i.waited}.` : ''}` : 'Sent before this list was kept, so the time isn’t known.',
+    sent: i.sent_at ? `${at(i.sent_at)}${i.how === 'you' ? ', by you' : ''}${i.sent_to ? `, to ${i.sent_to}` : ''}${i.waited && i.how === 'auto' ? `. It waited for ${i.waited}.` : ''}${i.error ? ` ${i.error}` : ''}` : 'Sent before this list was kept, so the time isn’t known.',
     waiting: `Needs newer files for ${i.waited}. It goes within half an hour of importing them.`,
     due: 'It goes within half an hour, while this PC is on.',
     scheduled: !st.wait ? 'That day, or as soon as this PC is on after it.' : i.kind === 'month' ? 'Once every account’s files for the month are in.' : 'Once every account has a file from the week before.',
@@ -2352,6 +2354,9 @@ function reportCard(settings) {
   const household = h('input', { value: settings.household || '', placeholder: 'For example: The Garcia Family', maxlength: 60, style: 'min-width:260px', onchange: saveWords });
   const voice = h('select', { onchange: saveWords }, h('option', { value: 'we' }, '“We spent…”'), h('option', { value: 'i' }, '“I spent…”'));
   voice.value = settings.report_voice || 'we';
+
+  const details = h('input', { type: 'checkbox', checked: settings.report_details === '1',
+    onchange: async () => { try { await api('PUT', '/api/settings', { report_details: details.checked ? '1' : '' }); toast('Saved.'); } catch (e) { details.checked = !details.checked; fail(e); } } });
 
   async function paint() {
     let st;
@@ -2404,6 +2409,16 @@ function reportCard(settings) {
       h('p', { class: 'muted small', style: 'margin:0 0 10px' }, 'Choose what’s in it on the ', h('a', { href: '#/customize?show=report' }, 'Customize page'), '.'),
       h('div', { class: 'toolbar', style: 'margin:0 0 10px' }, field('Send the reports to (commas between addresses)', reportTo),
         btn('Preview or send a report', () => reportModal(st.month))),
+      h('div', { class: 'toolbar', style: 'margin:0' }, h('label', { class: 'check' }, details, 'Include the transactions behind each category'),
+        h('a', { class: 'small', href: `/api/report/transactions.pdf?month=${st.month}` }, 'See the PDF')),
+      h('p', { class: 'muted small', style: 'margin:6px 0 0' }, 'They’re in an attached PDF, so the email stays short. Everyone the report goes to can see every purchase, except hidden transactions.'),
+      h('details', { class: 'help', style: 'margin:6px 0 12px' }, h('summary', {}, 'Tap a category right in the email (Gmail only)'),
+        h('p', { class: 'small', style: 'margin:6px 0' }, 'Gmail can open each category’s transactions inside the email, but only from senders you’ve allowed. Everyone who gets the report does this once, in Gmail on a computer:'),
+        h('ol', { class: 'small' },
+          h('li', {}, 'Open ', h('b', {}, 'Settings → See all settings → General'), ' and find ', h('b', {}, 'Dynamic email'), '. Tick ', h('b', {}, 'Enable dynamic email'), '.'),
+          h('li', {}, 'Click ', h('b', {}, 'Developer settings'), ' under it, add ', st.from ? h('b', {}, st.from) : 'the address the report comes from', ', and click OK.'),
+          h('li', {}, 'Click ', h('b', {}, 'Save Changes'), ' at the bottom, then open the report again.')),
+        h('p', { class: 'muted small', style: 'margin:6px 0' }, 'If the report also goes to the address it’s sent from, that copy stays the ordinary email with the PDF. It works for 30 days after the email arrives. After that, in other mail apps, and when it’s forwarded, it’s the ordinary email with the PDF.')),
       gmail,
       h('div', { class: 'toolbar', style: 'margin:12px 0 0' },
         h('label', { class: 'check' }, toggle, 'Email last month’s report automatically, on or after the'), day),

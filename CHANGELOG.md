@@ -1,5 +1,11 @@
 # What's new
 
+## 0.10.16
+
+- **See the transactions behind the emailed report.** On Reports → Emailed report, tick **Include the transactions behind each category**. The email stays the same length, with a PDF attached: tap a category on its first page to go to its transactions. It's off until you tick it, because everyone the report goes to can then see every purchase, except hidden ones.
+- **In Gmail, tap a category right in the email.** Its transactions open underneath. Each person allows your address once in their Gmail settings; the steps are under that same box. A copy sent to your own address stays the ordinary email with the PDF.
+- With transactions included, each person gets their own copy of the report instead of one email to everyone.
+
 ## 0.10.15
 
 **Savings buckets**

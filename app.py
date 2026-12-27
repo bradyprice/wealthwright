@@ -631,7 +631,7 @@ def get_settings(conn, q, body):
 @route("PUT", r"/api/settings")
 def put_settings(conn, q, body):
     return store.save_settings(conn, {k: v for k, v in body.items() if k in (
-        "report_to", "watch_enabled", "watch_folder", "household", "report_voice", "report_choice", "setup_done")})
+        "report_to", "watch_enabled", "watch_folder", "household", "report_voice", "report_choice", "setup_done", "report_details")})
 
 
 # the setup guide for new users
@@ -822,7 +822,13 @@ def report_send(conn, q, body):
 def report_preview(conn, q, body):
     d = report.data(conn, body.get("month"))
     return {"month": d["month"], "label": d["label"], "subject": report.subject(d),
-            "html": report.render_html(d, body.get("note") or "")}
+            "html": report.render_html(d, body.get("note") or ""), "attached": report.details_name(d) if d.get("details") else ""}
+
+
+@route("GET", r"/api/report/transactions.pdf")
+def report_transactions(conn, q, body):
+    d = report.data(conn, q.get("month"), details=True)
+    return Raw(report.details_pdf(d), "application/pdf", report.details_name(d))
 
 
 @route("POST", r"/api/report/eml")

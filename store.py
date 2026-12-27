@@ -2545,7 +2545,9 @@ SETTING_KEYS = ("report_to", "watch_enabled", "watch_folder",
                 "report_choice",                       # the setup guide's answer: "auto", "self" or "no"
                 "simplefin_on", "simplefin_last", "simplefin_note", "simplefin_calls",
                 # Set by mailer.py, not by the page directly.
-                "report_from", "mail_method", "report_last_sent", "auto_send", "auto_send_day", "auto_send_last_run", "auto_send_claim", "report_wait", "auto_from",
+                "report_from", "mail_method", "report_last_sent", "auto_send", "auto_send_day", "auto_send_last_run", "auto_send_claim", "report_wait",
+                "report_details",                      # "1": the transactions go with the report (a PDF, and tap-to-open in Gmail)
+                "auto_from",
                 "progress_days", "progress_last_sent",
                 # updates.py
                 "update_check", "update_auto", "update_checked", "update_latest", "seen_version",
