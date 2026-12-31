@@ -5,7 +5,10 @@ Everything here is worked out from the transactions each time it's asked for. Wh
 said: recurring_marks ("not recurring", or how often something repeats), recurring_shares (your part of a shared
 bill), recurring_amounts (what a bill is from now on), review_seen (what you've looked at), review_expected (payees not to flag) and statements (balances to check against). All amounts are integer cents.
 """
+import bisect
+import csv
 import datetime as dt
+import io
 import re
 import statistics
 from collections import Counter, defaultdict
@@ -928,6 +931,70 @@ def _ids(v):
     return [int(x) for x in str(v or "").split(",") if x.strip().isdigit()]
 
 
+# Net worth by kind of account, in the order the chart stacks them; debts go below zero.
+NW_GROUPS = [("cash", "Cash", {"checking", "savings", "venmo", "cash"}), ("retire", "Retirement", {"retirement"}),
+             ("home", "Home & vehicles", {"property"}), ("invest", "Investments", {"brokerage", "hsa"}),
+             ("edu", "529 & other", {"education", "other"}), ("loans", "Mortgage & loans", {"mortgage", "loan"}),
+             ("cards", "Credit cards", {"credit_card"})]
+NW_GAP = 45  # days: balances further apart than this are joined by a straight line (not cash or cards, which don't drift)
+
+
+def _between(days, vals, day, drifts):
+    """The balance on a day: the last one, or on the way to the next when that's a long time coming. None before any."""
+    i = bisect.bisect_right(days, day) - 1
+    if i < 0:
+        return None
+    if drifts and i + 1 < len(days) and vals[i + 1]:  # a zero is an account that closed or was paid off that day
+        a, b, d = (dt.date.fromisoformat(x) for x in (days[i], days[i + 1], day))
+        if (b - a).days > NW_GAP:
+            return vals[i] + round((vals[i + 1] - vals[i]) * (d - a).days / (b - a).days)
+    return vals[i]
+
+
+def networth_history(conn, today=None):
+    """Every account's balance at each month's end and today, as far back as any goes: {dates, groups, accounts}. Debts
+    are below zero, so a column of `values` adds up to net worth; None before an account's first balance (not zero: it
+    isn't known). A balance stands until the next one, as on the Dashboard, except that homes, investments and loans
+    with balances far apart (one a year from old statements) move in a straight line between them, not in one jump. The
+    page does the filtering."""
+    today = (today or _today()).isoformat()
+    nw = store.NetWorth(conn)
+    out = {"dates": [], "accounts": [], "groups": [{"key": k, "name": n} for k, n, _ in NW_GROUPS]}
+    first = nw.first_date()
+    if not first or first > today:
+        return out
+    m = first[:7]
+    while m < today[:7]:
+        out["dates"].append(store._month_end(m))
+        m = store._month_add(m, 1)
+    out["dates"].append(today)
+    order = [k for k, _, _ in NW_GROUPS]
+    for aid, a in nw.accounts.items():
+        days, vals = nw.series[aid] if aid in nw.series else ((), ())
+        if not days or days[0] > today:
+            continue
+        n = bisect.bisect_right(days, today)  # one dated later says nothing yet
+        days, vals = days[:n], vals[:n]
+        sign = -1 if a["is_liability"] else 1
+        group = next((k for k, _, types in NW_GROUPS if a["type"] in types), "edu")
+        at = [_between(days, vals, d, group not in ("cash", "cards")) for d in out["dates"]]
+        out["accounts"].append({"id": aid, "name": a["name"], "closed": a["closed"], "debt": a["is_liability"], "first": days[0],
+                                "group": group, "values": [None if v is None else sign * v for v in at]})
+    out["accounts"].sort(key=lambda a: (order.index(a["group"]), -abs(a["values"][-1]), a["name"].lower()))
+    return out
+
+
+def networth_csv(conn):
+    h = networth_history(conn)
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(["date"] + [a["name"] for a in h["accounts"]] + ["net worth"])
+    for i, d in enumerate(h["dates"]):
+        col = [a["values"][i] for a in h["accounts"]]
+        w.writerow([d] + ["" if v is None else f"{v / 100:.2f}" for v in col] + [f"{sum(v or 0 for v in col) / 100:.2f}"])
+    return buf.getvalue()
+
+
 def history_filter(q):
     """The Spending over time pickers from a query: categories, accounts and tags, each "only these" or "all except"."""
     return {k: _ids(q.get(k)) for k in ("cats", "accts", "tags")} | \
@@ -1017,8 +1084,6 @@ def spending_history(conn, today=None, f=None):
 
 
 def report_csv(conn, start, end):
-    import csv
-    import io
     r = period_report(conn, start, end)
     buf = io.StringIO()
     w = csv.writer(buf)

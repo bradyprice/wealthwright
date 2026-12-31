@@ -1025,8 +1025,8 @@ def _checklist_hint(conn, auto, month):
         f = fund_status(conn, tree, cid, today()[:7])
         if f["owed"] is None:
             return {"ok": None, "text": "Set its balance on the Budget page"}
-        return {"ok": f["owed"] <= 0, "owed": max(0, f["owed"]), "since": f["drained"],
-                "text": "Nothing to move" if f["owed"] < 0 else "Nothing spent from it" if not f["owed"] else None}
+        return {"ok": f["owed"] <= 0, "owed": max(0, f["owed"]), "since": f["drained"], "carry": f["carry"],
+                "name": tree.cats[cid]["name"], "text": "Nothing to move" if f["owed"] <= 0 else None}
     if auto and auto.startswith("give:"):
         return _to_give(conn, auto)
     return None
@@ -1462,18 +1462,26 @@ def transaction_rules(conn, txn_id):
 
 
 def tag_rule_matches(conn, rule_id):
-    """Give a rule's tag to every past transaction the rule matches (where it's the rule that wins). Returns how
-    many got it."""
+    """Give a rule's tag to every past transaction the rule matches (where it's the rule that wins). Returns {tag,
+    added, had (already tagged), lost (it matches, but another rule wins)}, or {} for a rule without a tag."""
     r = conn.execute("SELECT tag FROM rules WHERE id=?", (rule_id,)).fetchone()
     if not r or not r["tag"]:
-        return 0
+        return {}
     cz = Categorizer(conn)
     mine = next(x["terms"] for x in cz.rules if x["id"] == rule_id)
-    ids = [t["id"] for t in conn.execute("SELECT id, original_description, payee, account_id, amount FROM transactions")
-           if _match_len(mine, (t["original_description"] or "") + " " + t["payee"])
-           and (m := cz.rule_for((t["original_description"] or "") + " " + t["payee"], t["account_id"], t["amount"]))
-           and m["id"] == rule_id]
-    return add_tags(conn, ids, [r["tag"]])
+    ids, lost = [], 0
+    for t in conn.execute("SELECT id, original_description, payee, account_id, amount FROM transactions").fetchall():
+        text = (t["original_description"] or "") + " " + t["payee"]
+        if not _match_len(mine, text):
+            continue
+        found = [m["id"] for m in cz.matches(text, t["account_id"], t["amount"])]
+        if rule_id in found:
+            if found[0] == rule_id:
+                ids.append(t["id"])
+            else:
+                lost += 1
+    added = add_tags(conn, ids, [r["tag"]])
+    return {"tag": r["tag"], "added": added, "had": len(ids) - added, "lost": lost}
 
 
 def rule_preview(conn, text, account_id=None, amount_min=None, amount_max=None):

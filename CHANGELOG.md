@@ -1,5 +1,13 @@
 # What's new
 
+## 0.10.18
+
+- **Net worth over time.** Reports has a **Net worth** tab, going back to the first balance you have. Pick any accounts or kinds of account, or leave some out; see net worth, assets or debts, as one line or split by type, by month, quarter or year. The table under the chart shows how much each account changed; click one to see only that. You can save it all as a CSV.
+- **Fill in past balances.** Until every main account has a balance, that chart's line is dashed, because part of the picture is missing. **Fill in past balances…** there takes what your old statements say, a day at a time. One day a year is enough: homes, investments and loans are drawn as a straight line in between.
+- **Delete a rule from a transaction.** The rules listed in a transaction's window now have **Delete rule** next to them.
+- **Fixed: adding a tag to a rule you already had didn't tag past transactions.** It does now, and the message says how many were tagged.
+- **Record a bucket move from the Checklist.** An item about moving money out of your savings buckets has **Record the move…** for each one.
+
 ## 0.10.17
 
 - **A quiet account no longer looks out of date.** On Import, an account showed as due once its newest transaction was over a week old, even if you'd just downloaded its file and nothing had happened. A Venmo statement now counts to the end of its month, or to the day you downloaded it. Importing an old file still doesn't make an account look up to date.

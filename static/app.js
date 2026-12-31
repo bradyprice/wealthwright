@@ -281,7 +281,7 @@ const PAGES = [
     ['recurring', 'Recurring', 'Bills and subscriptions and what they cost a year; where your checking balance is heading, card payments included.', 'bills subscriptions cash flow forecast credit card due'],
   ]],
   ['Looking back', [
-    ['reports', 'Reports', 'Any stretch of dates: where the money went, spending over the years, taxes, tags, and month by month by category.', 'trends history taxes year spending over time lifestyle invest'],
+    ['reports', 'Reports', 'Any stretch of dates: where the money went, spending and net worth over the years, taxes, tags, and month by month by category.', 'trends history taxes year spending over time lifestyle invest net worth assets debts'],
     ['reports?tab=email', 'Emailed report', 'On Reports: who the monthly report goes to, connecting Gmail, and sending it by itself each month.', 'email gmail send monthly report automatic', 'menu'],
   ]],
   ['Setup', [
@@ -302,6 +302,7 @@ function buildNav() {
 
 const GOTO_ACTIONS = [
   ['Update balances', 'Type in today’s balance for each account; the ones over a week old come first.', 'balance balances net worth update', () => updateBalancesModal()],
+  ['Net worth over time', 'By account or kind, by month, quarter or year, as far back as your balances go.', 'net worth history chart assets debts growth trend', () => { location.hash = '#/reports?tab=networth'; }],
 ];
 
 /** Every page, what it's for, and a routine: from anywhere with Ctrl+K. Type to narrow it down; Enter opens the first. */
@@ -562,7 +563,7 @@ async function renderDashboard() {
 
   const nwCanvas = h('canvas', { 'aria-label': 'Net worth over time', role: 'img' });
   const cfCanvas = h('canvas', { 'aria-label': 'Income and spending by month', role: 'img' });
-  half.nw_chart = h('div', { class: 'card' }, h('h2', {}, 'Net worth'),
+  half.nw_chart = h('div', { class: 'card' }, h('div', { style: 'display:flex; align-items:baseline; justify-content:space-between' }, h('h2', {}, 'Net worth'), h('a', { class: 'small', href: '#/reports?tab=networth' }, 'By account, all time →')),
       d.nw_series.length > 1 ? h('div', { class: 'chart-box' }, nwCanvas)
         : h('p', { class: 'muted' }, 'The chart fills in as you record balances. You can paste past month-end balances from an account’s history on the Accounts page.'));
   half.cashflow = h('div', { class: 'card' }, h('h2', {}, 'Income vs. spending'), h('div', { class: 'chart-box' }, cfCanvas));
@@ -1342,18 +1343,28 @@ function ruleDoes(r) {
 /** The rules that match a transaction, each with a way in to edit it: the one that's used, then any it wins over. */
 function rulesFor(t, onSaved) {
   const box = h('div', { class: 'field full' }, h('span', { class: 'small muted' }, 'Rule'), h('span', { class: 'small muted' }, 'Looking…'));
-  api('GET', `/api/transactions/${t.id}/rules`).then(({ rules }) => {
-    const line = (r) => h('div', { class: 'small' }, `“${r.match_text.length > 60 ? r.match_text.slice(0, 60) + '…' : r.match_text}” → ${ruleDoes(r)}`,
+  const load = (open) => api('GET', `/api/transactions/${t.id}/rules`).then(({ rules }) => {
+    const words = (r) => `“${r.match_text.length > 60 ? r.match_text.slice(0, 60) + '…' : r.match_text}”`;
+    // Deleting stays in this window and reads the list again: the next matching rule moves up.
+    const remove = async (r) => {
+      if (!confirm(`Delete the rule ${words(r)} → ${ruleDoes(r)}${r.account_name ? `, only ${r.account_name}` : ''}?\n\nIt stops applying to every transaction from now on. Ones it already changed stay as they are.`)) return;
+      try { await api('DELETE', `/api/rules/${r.id}`); } catch (e) { return fail(e); }
+      const more = $('details', box);
+      await load(!!(more && more.open));
+      toast('Rule deleted.');
+    };
+    const line = (r) => h('div', { class: 'small' }, `${words(r)} → ${ruleDoes(r)}`,
       r.account_name ? h('span', { class: 'muted' }, ` · only ${r.account_name}`) : null,
       ruleAmountText(r) ? h('span', { class: 'muted' }, ` · ${ruleAmountText(r)}`) : null,
-      ' · ', btn('Edit rule', () => ruleModal(r, onSaved), 'link'));
+      ' · ', btn('Edit rule', () => ruleModal(r, onSaved), 'link'), ' · ', btn('Delete rule', () => remove(r), 'link'));
     const [used, ...rest] = rules;
     const other = used && !t.splits.length && (used.uncategorize ? t.category_id : used.category_id && used.category_id !== t.category_id);
     box.replaceChildren(...[h('span', { class: 'small muted' }, 'Rule'),
       used ? line(used) : h('span', { class: 'small muted' }, 'No rule matches this one.'),
       other ? h('div', { class: 'small muted' }, 'This one’s category isn’t the rule’s. It was set another way, or before the rule.') : null,
-      rest.length ? h('details', { class: 'small' }, h('summary', { class: 'muted' }, `${rest.length} more ${rest.length === 1 ? 'rule matches' : 'rules match'}, but the one above wins`), rest.map(line)) : null].filter(Boolean));
+      rest.length ? h('details', { class: 'small', open: open || null }, h('summary', { class: 'muted' }, `${rest.length} more ${rest.length === 1 ? 'rule matches' : 'rules match'}, but the one above wins`), rest.map(line)) : null].filter(Boolean));
   }).catch(() => box.remove());
+  load();
   return box;
 }
 
@@ -1396,6 +1407,10 @@ function ruleModal(rule = {}, onDone) {
   mode.value = rule.id ? '' : 'uncategorized';
   // Clearing categories only does anything to past transactions that have one.
   cat.addEventListener('change', () => { if (cat.value === 'clear' && mode.value === 'uncategorized') mode.value = 'all'; });
+  // A new tag is meant for past ones too, and replaces nothing. The menu shows the change; a choice made in it stands.
+  let chose = false;
+  mode.addEventListener('change', () => { chose = true; });
+  tag.addEventListener('input', () => { if (rule.id && !chose) mode.value = tag.value.trim() && tag.value.trim() !== (rule.tag || '') ? 'uncategorized' : ''; });
 
   let seq = 0;
   const refresh = debounce(async () => {
@@ -1428,7 +1443,8 @@ function ruleModal(rule = {}, onDone) {
     field('Rename the payee to', rename, 'full'),
     field('Add a tag (optional)', h('div', {}, tag, ruleTags), 'full'),
     h('label', { class: 'check full' }, hide, 'Hide matching transactions from spending and reports'),
-    field('Apply to', mode, 'full'),
+    field('Apply to', h('div', {}, mode, h('div', { class: 'muted small', style: 'margin-top:4px' },
+      'With either of the choices that include past ones, a tag goes on every past match, categorized or not.')), 'full'),
     h('p', { class: 'muted small full', style: 'margin:0' },
       'Case, spaces and punctuation don’t matter, so “walmart” also catches “WAL-MART #1234”. When several rules match, the one with the longest matching text wins; if that’s a tie, a rule with an amount wins. So “zelle” for $15.99 can be Netflix while other Zelle payments follow a different rule.'));
   const close = modal(rule.id ? 'Edit rule' : 'New rule', body, [
@@ -1441,8 +1457,11 @@ function ruleModal(rule = {}, onDone) {
       try {
         const r = await api(rule.id ? 'PUT' : 'POST', rule.id ? `/api/rules/${rule.id}` : '/api/rules', data);
         const plural = (n) => `${n} past transaction${n === 1 ? '' : 's'}`;
-        toast(!mode.value ? 'Rule saved.' : `Rule saved. It updated ${plural(r.applied)}.` + (r.skipped
-          ? ` ${r.skipped} other match${r.skipped === 1 ? '' : 'es'} already had a category and ${r.skipped === 1 ? 'was' : 'were'} left alone. To change ${r.skipped === 1 ? 'it' : 'them'} too, edit the rule and set “Apply to” to all past matches.` : ''), { timeout: r.skipped ? 12000 : 4500 });
+        const g = r.tags || {};
+        const tagged = !g.tag ? '' : (g.added ? ` It tagged ${plural(g.added)} “${g.tag}”.` : g.had ? ` ${g.had === 1 ? 'Its past match' : `All ${g.had} past matches`} already had the tag “${g.tag}”.` : '')
+          + (g.lost ? ` ${g.lost} more match, but another rule wins on ${g.lost === 1 ? 'it' : 'them'}, so ${g.lost === 1 ? 'it wasn’t' : 'they weren’t'} tagged.` : '');
+        toast(!mode.value ? 'Rule saved for new imports. Past transactions weren’t changed.' : 'Rule saved.' + (r.applied || !tagged ? ` It updated ${plural(r.applied)}.` : '') + tagged + (r.skipped
+          ? ` ${r.skipped} other match${r.skipped === 1 ? '' : 'es'} already had a category and kept it. To change ${r.skipped === 1 ? 'it' : 'them'} too, edit the rule and set “Apply to” to all past matches.` : ''), { timeout: r.skipped || g.lost ? 12000 : 6000 });
         close();
         onDone ? onDone() : (location.hash.startsWith('#/transactions') && (state.txReload ? state.txReload(rule.example_id ?? null) : render()));
       } catch (e) { fail(e); }
@@ -1484,7 +1503,9 @@ async function renderChecklist() {
     const once = bucket ? [' · ', btn('Change this month’s amount…', () => putInModal(thisMonth(), bucket), 'link'), ' · ', Object.assign(btn('Put money in once…', () => bucketExtraModal({ category_id: bucket }), 'link'),
       { title: 'A one-off amount on top of the monthly one, like a bonus or a gift' })] : null;
     if (bucket && x.owed) {
-      return h('div', { class: 'ck-hint todo' }, 'Move ', h('b', {}, money(x.owed)), ` to checking (spent since ${shortDate(x.since)}) · `, h('a', { href: '#/budget' }, 'Budget'), once);
+      return h('div', { class: 'ck-hint todo' }, 'Move ', h('b', {}, money(x.owed)), ` to checking (spent since ${shortDate(x.since)}) · `,
+        Object.assign(btn('Record the move…', () => movedModal({ category_id: bucket, name: x.name, fund: { owed: x.owed, drained: x.since, carry: x.carry } }), 'link'),
+          { title: 'Once you’ve moved the money at your bank' }), ' · ', h('a', { href: '#/budget' }, 'Budget'), once);
     }
     return h('div', { class: 'ck-hint ' + (x.ok ? 'ok' : x.ok === false ? 'todo' : '') }, (x.ok ? '✓ ' : '') + x.text,
       it.auto === 'balances' ? [' · ', btn('Update balances', updateBalancesModal, 'link')] : null, once);

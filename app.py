@@ -360,6 +360,16 @@ def get_report_history(conn, q, body):
     return insights.spending_history(conn, f=insights.history_filter(q))
 
 
+@route("GET", r"/api/reports/networth")
+def get_networth(conn, q, body):
+    return insights.networth_history(conn)
+
+
+@route("GET", r"/api/reports/networth\.csv")
+def networth_csv(conn, q, body):
+    return Raw(insights.networth_csv(conn).encode("utf-8-sig"), "text/csv; charset=utf-8", f"wealthwright-net-worth-{store.today()}.csv")
+
+
 @route("GET", r"/api/reports\.csv")
 def report_csv(conn, q, body):
     r = insights.period_report(conn, q.get("start"), q.get("end"))
@@ -544,11 +554,10 @@ def _save_and_apply(conn, body, rule_id=None):
     rid = store.save_rule(conn, body, rule_id)
     mode = body.get("apply")
     applied = store.apply_rules(conn, rid, overwrite=(mode == "all")) if mode in ("uncategorized", "all") else 0
-    if mode in ("uncategorized", "all"):
-        store.tag_rule_matches(conn, rid)
+    tags = store.tag_rule_matches(conn, rid) if mode in ("uncategorized", "all") else {}
     # Matches the rule would change but left alone because they already have a category: worth saying so.
     skipped = store.apply_rules(conn, rid, overwrite=True, dry_run=True) if mode == "uncategorized" else 0
-    return {"id": rid, "applied": applied, "skipped": skipped}
+    return {"id": rid, "applied": applied, "skipped": skipped, "tags": tags}
 
 
 @route("POST", r"/api/rules")

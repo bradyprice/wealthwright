@@ -455,6 +455,7 @@ store.save_fund(c, kb, {"drained": "2026-10-31", "moved": True, "amount": 50000}
 check("moved less: the rest is still to move", fs("2026-11")["owed"] == 17000 and fs("2026-11")["carry"] == 15000 and fs("2026-11")["end"] == end, fs("2026-11"))
 store.save_fund(c, kb, {"drained": store.today(), "moved": True, "amount": 20000})
 check("moved more: it comes off the next one", fs("2026-11")["owed"] == -3000 and fs("2026-11")["end"] == end, fs("2026-11"))
+check("the checklist's bucket note can record a move", {"name", "carry", "since", "owed"} <= set(store._checklist_hint(c, f"bucket:{kb}", this_m)))
 check("moved more: the checklist has nothing to move", store._checklist_hint(c, f"bucket:{kb}", this_m)["ok"] is True)
 bank = fs(this_m)["end"] + fs(this_m)["owed"]
 store.save_fund(c, kb, {"balance": bank, "as_of": store.today(), "drained": store.today()})

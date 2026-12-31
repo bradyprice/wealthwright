@@ -288,10 +288,47 @@ check("export: only the filtered ones", len(lines) - 1 == store.transactions(dc,
 health = dc.execute("SELECT id FROM categories WHERE name='Health & Medical'").fetchone()[0]
 rid = store.save_rule(dc, {"match_text": "LAKESIDE PEDIATRICS", "category_id": health, "tag": "Kids doctor"})
 tagged = store.tag_rule_matches(dc, rid)
-check("rule tag: given to past matches", tagged > 0 and tagged == store.transactions(dc, {"tag": "Kids doctor"})["totals"]["count"], tagged)
+doctor = store.transactions(dc, {"tag": "Kids doctor"})["totals"]["count"]
+check("rule tag: given to past matches, all of them categorized already", tagged["added"] == doctor > 0 and not tagged["had"], tagged)
+check("rule tag: a second time says they had it", store.tag_rule_matches(dc, rid) == {"tag": "Kids doctor", "added": 0, "had": doctor, "lost": 0})
+rid3 = store.save_rule(dc, {"match_text": "LAKESIDE", "tag": "Lake"})
+check("rule tag: counts the ones another rule wins", store.tag_rule_matches(dc, rid3)["lost"] == doctor)
+import app  # noqa: E402
+res = app.update_rule(dc, {}, {"match_text": "LAKESIDE PEDIATRICS", "category_id": health, "tag": "Doctor", "apply": "uncategorized"}, rid)
+check("rule tag: editing a rule tags past matches and says so", res["tags"]["added"] == doctor and res["applied"] == 0, res)
+res = app.update_rule(dc, {}, {"match_text": "LAKESIDE PEDIATRICS", "category_id": health, "tag": "Later", "apply": ""}, rid)
+check("rule tag: new imports only leaves past ones alone", res["tags"] == {} and store.transactions(dc, {"tag": "Later"})["totals"]["count"] == 0, res)
 rid2 = store.save_rule(dc, {"match_text": "PINEWOOD BOWLING", "tag": "Fun"})
 check("rule: a tag alone is enough", bool(rid2))
 dc.close()
+
+# ================================================================ net worth over time
+nd = store.connect(str(tmp / "networth.db"))
+store.init(str(tmp / "networth.db"))
+nd = store.connect(str(tmp / "networth.db"))
+na = {n: store.save_account(nd, {"name": n, "type": t}) for n, t in [("Checking", "checking"), ("House", "property"), ("Loan", "mortgage"),
+                                                                   ("Card", "credit_card"), ("Old IRA", "retirement"), ("Empty", "savings")]}
+for n, d, v in [("Checking", "2025-01-15", 1000), ("Checking", "2025-06-10", 5000), ("House", "2025-02-28", 100000), ("House", "2025-06-30", 220000),
+                ("Loan", "2025-02-28", 90000), ("Loan", "2025-03-31", 89000), ("Card", "2025-03-05", 700), ("Card", "2026-03-05", 9), ("House", "2026-03-05", 9),
+                ("Old IRA", "2025-01-31", 4000), ("Old IRA", "2025-05-15", 0)]:
+    store.set_balance(nd, na[n], d, v)
+nd.commit()
+nh = insights.networth_history(nd, dt.date(2025, 7, 4))
+nv = {a["name"]: a["values"] for a in nh["accounts"]}
+check("net worth: month ends, then today", nh["dates"] == ["2025-01-31", "2025-02-28", "2025-03-31", "2025-04-30", "2025-05-31", "2025-06-30", "2025-07-04"], nh["dates"])
+check("net worth: accounts without a balance are left out", set(nv) == set(na) - {"Empty"}, set(nv))
+check("net worth: not known before the first balance, rather than zero", nv["House"][0] is None and nv["Card"][:2] == [None, None], nv)
+check("net worth: cash stands until its next balance", nv["Checking"] == [1000] * 5 + [5000] * 2, nv["Checking"])
+check("net worth: a home far between balances goes straight there", nv["House"][1] == 100000 and nv["House"][3] == 100000 + round(120000 * 61 / 122)
+      and nv["House"][5:] == [220000, 220000], nv["House"])
+check("net worth: debts are below zero, balances close together stand", nv["Loan"][1:4] == [-90000, -89000, -89000], nv["Loan"])
+check("net worth: one that closed doesn't fade out", nv["Old IRA"] == [4000] * 4 + [0] * 3, nv["Old IRA"])
+check("net worth: a balance dated later isn't used yet", nv["Card"][-1] == -700, nv["Card"])
+check("net worth: ends where the dashboard is", sum(v[-1] for v in nv.values()) == (lambda t: t[0] - t[1])(store.NetWorth(nd).at("2025-07-04")))
+check("net worth: grouped, cash first, cards last", [a["group"] for a in nh["accounts"]] == ["cash", "retire", "home", "loans", "cards"])
+rows_ = insights.networth_csv(nd).strip().splitlines()
+check("net worth: the CSV adds up", rows_[0].endswith("net worth") and rows_[1].split(",")[-1] == "50.00" and len(rows_) > 7, rows_[:2])
+nd.close()
 
 # ================================================================ moving from another app
 c = store.connect(str(tmp / "apps.db"))
