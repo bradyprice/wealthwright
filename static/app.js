@@ -302,7 +302,7 @@ function buildNav() {
 
 const GOTO_ACTIONS = [
   ['Update balances', 'Type in today’s balance for each account; the ones over a week old come first.', 'balance balances net worth update', () => updateBalancesModal()],
-  ['Net worth over time', 'By account or kind, by month, quarter or year, as far back as your balances go.', 'net worth history chart assets debts growth trend', () => { location.hash = '#/reports?tab=networth'; }],
+  ['Net worth over time', 'By account or kind, from every update to year by year, as far back as your balances go.', 'net worth history chart assets debts growth trend', () => { location.hash = '#/reports?tab=networth'; }],
 ];
 
 /** Every page, what it's for, and a routine: from anywhere with Ctrl+K. Type to narrow it down; Enter opens the first. */

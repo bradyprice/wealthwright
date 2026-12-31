@@ -793,13 +793,13 @@ async function renderReports(params) {
 const NW_COLOR = { cash: '--chart-1', retire: '--chart-5', home: '--chart-2', invest: '--chart-4', edu: '--nw-edu', loans: '--nw-loans', cards: '--nw-cards' };
 const NW_DEFAULT = { picks: [], out: false, show: 'net', split: 'total', by: 'month', from: '' };
 
-/** Reports → Net worth: every balance on record, by month, quarter or year, for any mix of accounts. The filtering is
+/** Reports → Net worth: every balance on record, by update, week, month, quarter or year, for any mix of accounts. The filtering is
  * done here, so it's instant. A debt's values are below zero, so adding accounts up is always net worth. */
 async function renderNetWorth() {
   const H = await api('GET', '/api/reports/networth');
   const v = state.nwView = state.nwView || { ...NW_DEFAULT };
-  const head = h('div', { class: 'head' }, h('h1', {}, 'Reports'), h('span', { class: 'spacer' }),
-    h('a', { class: 'btn noprint', href: '/api/reports/networth.csv', download: '', title: 'Every account’s balance at the end of each month' }, 'Save as CSV'),
+  const csv = h('a', { class: 'btn noprint', href: '/api/reports/networth.csv', download: '', title: 'Every account’s balance at each update, week or month, whichever the chart shows' }, 'Save as CSV');
+  const head = h('div', { class: 'head' }, h('h1', {}, 'Reports'), h('span', { class: 'spacer' }), csv,
     btn('Print or save as PDF', () => window.print(), 'noprint'));
   if (H.dates.length < 2 || !H.accounts.length) {
     return setView(head, reportTabs('networth'), h('div', { class: 'card empty' }, 'This chart needs balances from at least two months. It fills in as you import files and update balances, or you can ',
@@ -807,6 +807,9 @@ async function renderNetWorth() {
   }
   const last = H.dates.length - 1, groupName = Object.fromEntries(H.groups.map((g) => [g.key, g.name]));
   const body = h('div');
+  /** The last date on or before a day (-1: none), and the end of the month n months back. */
+  const upTo = (day) => { let i = last; while (i >= 0 && H.dates[i] > day) i -= 1; return i; };
+  const monthsBack = (n) => { const [y, m] = H.dates[last].split('-').map(Number); return upTo(new Date(Date.UTC(y, m - n, 0)).toISOString().slice(0, 10)); };
   const segs = (label, key, choices) => h('div', { class: 'seg', role: 'group', 'aria-label': label }, choices.map(([k, t]) => {
     const b = h('button', { class: v[key] === k ? 'on' : '', 'aria-pressed': String(v[key] === k), onclick: () => {
       v[key] = k;
@@ -828,8 +831,8 @@ async function renderNetWorth() {
   paintPicker();
   const years = [...new Set(H.dates.map((d) => d.slice(0, 4)))];
   const fromSel = h('select', { 'aria-label': 'Starting', onchange: () => { v.from = fromSel.value; paint(); } },
-    h('option', { value: '' }, 'All time'), last > 12 ? h('option', { value: '12' }, 'Last 12 months') : null,
-    years.slice(1).map((y) => h('option', { value: y }, `Since ${y}`)));
+    h('option', { value: '' }, 'All time'), [3, 6, 12].filter((n) => monthsBack(n) > 0).map((n) => h('option', { value: String(n) }, `Last ${n} months`)),
+    years.slice(1).map((y) => h('option', { value: y }, `Since ${y}`)), h('option', { value: 'full' }, 'Since every account has a balance'));
   fromSel.value = v.from;
   const reset = h('button', { class: 'link', onclick: () => { state.nwView = { ...NW_DEFAULT }; render(); } }, 'Reset');
   /** Show only one account or kind, from the table; clicking it again shows everything. */
@@ -846,19 +849,36 @@ async function renderNetWorth() {
     const sum = (list, i) => flip * list.reduce((s, a) => s + (a.values[i] || 0), 0);
     // The points: each month's end, or the last one in each quarter or year, from the end of the month before the range.
     const month = (i) => H.dates[i].slice(0, 7);
-    const start = v.from === '12' ? Math.max(0, last - 12) : v.from ? Math.max(0, H.dates.findIndex((d) => d.startsWith(v.from)) - 1) : 0;
-    const groupOf = (i) => { const m = month(i); return v.by === 'month' ? m : v.by === 'year' ? m.slice(0, 4) : `${m.slice(0, 4)} Q${Math.ceil(Number(m.slice(5)) / 3)}`; };
+    const fine = v.by === 'week' || v.by === 'update';
     const firstOf = (a) => a.values.findIndex((x) => x != null);
-    const begin = Math.max(start, Math.min(...accts.map(firstOf)));
-    const at = [];
-    for (let i = begin; i <= last; i++) { if (at.length && groupOf(at[at.length - 1]) === groupOf(i)) at[at.length - 1] = i; else at.push(i); }
     // Points before every account that matters (5% or more of it all) has a balance aren't the whole picture.
     const size = accts.reduce((s, a) => s + Math.abs(a.values[last]), 0);
-    const late = accts.filter((a) => !a.closed && firstOf(a) > begin && Math.abs(a.values[last]) >= size * 0.05);
+    const major = accts.filter((a) => !a.closed && Math.abs(a.values[last]) >= size * 0.05);
+    const start = Math.max(0, !v.from ? 0 : v.from === 'full' ? Math.max(0, ...major.map(firstOf)) : v.from.length < 4 ? monthsBack(Number(v.from)) : upTo(`${Number(v.from) - 1}-12-31`));
+    const groupOf = (i) => { const m = month(i); return v.by === 'month' ? m : v.by === 'year' ? m.slice(0, 4) : `${m.slice(0, 4)} Q${Math.ceil(Number(m.slice(5)) / 3)}`; };
+    let begin = Math.max(start, Math.min(...accts.map(firstOf)));
+    while (!fine && begin < last && month(begin + 1) === month(begin)) begin += 1;
+    const mine = new Set(accts.map((a) => a.id));
+    const at = [];
+    for (let i = begin; i <= last; i++) {
+      if (fine) {
+        if (i === begin || i === last || (v.by === 'week' ? new Date(H.dates[i]).getUTCDay() === 0 : (H.updates[H.dates[i]] || []).some((id) => mine.has(id)))) at.push(i);
+      } else if (at.length && groupOf(at[at.length - 1]) === groupOf(i)) at[at.length - 1] = i; else at.push(i);
+    }
+    const late = major.filter((a) => firstOf(a) > begin);
     const full = Math.max(begin, ...late.map(firstOf));
-    const pts = at.map((i) => ({ i, date: H.dates[i], name: i === last ? `Today, ${shortDate(H.dates[i])}` : v.by === 'month' ? monthName(month(i)) : `End of ${groupOf(i)}`,
+    const pts = at.map((i) => ({ i, date: H.dates[i], name: i === last ? `Today, ${shortDate(H.dates[i])}` : fine ? dayName(H.dates[i]) : v.by === 'month' ? monthName(month(i)) : `End of ${groupOf(i)}`,
       v: sum(accts, i), short: i < full,
       parts: H.groups.map((g) => ({ key: g.key, name: g.name, v: sum(accts.filter((a) => a.group === g.key), i) })).filter((p) => p.v) }));
+    // What moved since the point before. An account with no balance yet back then starts here; that isn't a gain.
+    pts.forEach((p, k) => {
+      const q = pts[k - 1];
+      p.moved = q ? accts.filter((a) => a.values[q.i] != null && a.values[p.i] !== a.values[q.i]).map((a) => ({ name: a.name, c: flip * (a.values[p.i] - a.values[q.i]) })).sort((a, b) => Math.abs(b.c) - Math.abs(a.c)) : [];
+      p.started = q ? accts.filter((a) => a.values[q.i] == null && a.values[p.i] != null).map((a) => a.name) : [];
+      p.change = q ? p.moved.reduce((s, m) => s + m.c, 0) : null;
+    });
+    const beginName = fine ? dayName(H.dates[begin]) : monthName(month(begin));
+    csv.href = `/api/reports/networth.csv${fine ? `?by=${v.by}` : ''}`;
 
     // Change since a point: an account that starts later counts from its first balance, so a new one isn't a gain.
     const base = (a, i) => a.values[Math.max(i, firstOf(a))];
@@ -886,7 +906,7 @@ async function renderNetWorth() {
     const names = late.map((a) => a.name);
     const missing = pts[0].short ? h('p', { class: 'small muted', style: 'margin:0 0 12px' },
       `${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''} ${names.length === 1 ? 'has' : 'have'} no balance before ${monthName(month(full))}, so the chart only has part of the picture until then. Old statements have them, and even one a year helps. `,
-      btn('Fill in past balances…', () => pastBalancesModal(H), 'link noprint')) : null;
+      btn('Fill in past balances…', () => pastBalancesModal(H), 'link noprint'), full < last ? [' or ', btn('show only the full part', () => { v.from = fromSel.value = 'full'; paint(); }, 'link noprint')] : null) : null;
 
     const spark = (list) => {
       const s = pts.map((p) => (list.some((a) => a.values[p.i] != null) ? sum(list, p.i) : null));
@@ -910,21 +930,47 @@ async function renderNetWorth() {
       rows.push(line(groupName[g.key], list, 'nw-group', `g:${g.key}`));
       if (list.length > 1 || list[0].name !== g.name) for (const a of list) rows.push(line(a.name + (a.closed ? ' (closed)' : ''), [a], '', a.id));
     }
-    fill(body, tiles([now, tile('This month', last - 1), last - 12 > begin ? tile('Last 12 months', last - 12) : null, begin < last - 1 ? tile(`Since ${monthName(month(begin))}`, begin) : null]),
+    fill(body, tiles([now, fine ? tile('Last 7 days', upTo(new Date(Date.parse(H.dates[last]) - 7 * 864e5).toISOString().slice(0, 10))) : null,
+      tile('This month', monthsBack(1)), monthsBack(12) > begin ? tile('Last 12 months', monthsBack(12)) : null, begin < monthsBack(1) ? tile(`Since ${beginName}`, begin) : null].filter(Boolean)),
       missing,
       h('div', { class: 'card', style: 'margin-bottom:14px' }, wrap, legend),
       h('div', { class: 'card' }, h('h2', {}, 'What changed'), h('div', { style: 'overflow-x:auto' }, h('table', { class: 'nw-table' },
-        h('thead', {}, h('tr', {}, h('th', {}, 'Account'), h('th', { class: 'num' }, `End of ${monthName(month(begin))}`), h('th', { class: 'num' }, 'Today'), h('th', { class: 'num' }, 'Change'), h('th', { class: 'num' }), h('th', { class: 'noprint' }))),
+        h('thead', {}, h('tr', {}, h('th', {}, 'Account'), h('th', { class: 'num' }, fine ? beginName : `End of ${beginName}`), h('th', { class: 'num' }, 'Today'), h('th', { class: 'num' }, 'Change'), h('th', { class: 'num' }), h('th', { class: 'noprint' }))),
         h('tbody', {}, rows, rows.length > 1 ? line(word, accts, 'total') : null))),
       h('p', { class: 'small muted', style: 'margin:8px 0 0' }, 'Click an account or a kind to see only that; click it again for everything. ' + (flip < 0 ? '' : 'Debts are below zero, so paying one down is a plus. ')
-        + 'An account that starts later is counted from its first balance. Homes, investments and loans are drawn as a straight line between balances more than six weeks apart.', ' ', missing ? null : btn('Fill in past balances…', () => pastBalancesModal(H), 'link noprint'))));
+        + 'An account that starts later is counted from its first balance. Homes, investments and loans are drawn as a straight line between balances more than six weeks apart.', ' ', missing ? null : btn('Fill in past balances…', () => pastBalancesModal(H), 'link noprint'))),
+      pointsCard(pts, { by: v.by, word, good, signed }));
     onResize(wrap, () => drawNetWorth(svg, tip, pts, { split: v.split === 'type', by: v.by, word, good, signed }));
   }
   paint();
   setView(head, reportTabs('networth'), h('div', { class: 'toolbar noprint', style: 'margin:0 0 12px;gap:8px;flex-wrap:wrap' }, pickSlot,
     segs('Show', 'show', [['net', 'Net worth'], ['assets', 'Assets'], ['debts', 'Debts']]),
     segs('Split', 'split', [['total', 'One line'], ['type', 'By type']]),
-    segs('Each point', 'by', [['month', 'Months'], ['quarter', 'Quarters'], ['year', 'Years']]), fromSel, reset), body);
+    segs('Each point', 'by', [['update', 'Every update'], ['week', 'Weeks'], ['month', 'Months'], ['quarter', 'Quarters'], ['year', 'Years']]), fromSel, reset), body);
+}
+
+const dayName = (d) => `${MONTHS[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8))}, ${d.slice(0, 4)}`;
+
+/** Under the chart: its points as a list, newest first, with what moved each time. */
+function pointsCard(pts, { by, word, good, signed }) {
+  const [title, col] = { update: ['Every update', 'Day'], week: ['Week by week', 'Week to'], month: ['Month by month', 'Month'], quarter: ['Quarter by quarter', 'Quarter'], year: ['Year by year', 'Year'] }[by];
+  const rows = pts.filter((p, k) => by !== 'update' || k < pts.length - 1 || !k || p.moved.length || p.started.length).reverse(), box = h('tbody'), more = h('p', { class: 'noprint', style: 'margin:8px 0 0' });
+  const row = (p) => {
+    const bits = p.moved.slice(0, 3).map((m) => h('span', { style: 'white-space:nowrap' }, m.name, ' ', h('span', { class: good(m.c) }, signed(m.c))));
+    if (p.moved.length > 3) bits.push(h('span', { class: 'muted' }, `${p.moved.length - 3} more`));
+    if (p.started.length) bits.push(h('span', { class: 'muted' }, `${p.started.length > 2 ? plural(p.started.length, 'account') : p.started.join(' and ')} first counted here`));
+    return h('tr', {}, h('td', { style: 'white-space:nowrap' }, p.name), h('td', { class: 'num' }, money(p.v, true)),
+      h('td', { class: 'num' }, p.change == null ? null : h('span', { class: good(p.change) }, p.change ? signed(p.change) : '–')),
+      h('td', { class: 'small' }, h('div', { style: 'display:flex;flex-wrap:wrap;gap:2px 14px' }, bits.length ? bits : h('span', { class: 'muted' }, p.change == null ? 'Starts here' : 'No change'))));
+  };
+  const show = (n) => {
+    fill(box, rows.slice(0, n).map(row));
+    fill(more, rows.length > n ? h('button', { class: 'link', onclick: () => show(rows.length) }, `Show all ${rows.length}`) : null);
+  };
+  show(12);
+  return h('div', { class: 'card', style: 'margin-top:14px' }, h('h2', {}, title), h('div', { style: 'overflow-x:auto' }, h('table', {},
+    h('thead', {}, h('tr', {}, h('th', {}, col), h('th', { class: 'num' }, word), h('th', { class: 'num' }, 'Change'), h('th', {}, 'What moved'))), box)), more,
+  by === 'week' ? h('p', { class: 'small muted', style: 'margin:8px 0 0' }, 'A week only moves if an account got a new balance in it. Update balances weekly to see each one.') : null);
 }
 
 function drawNetWorth(svg, tip, pts, { split, by, word, good, signed }) {
@@ -938,7 +984,11 @@ function drawNetWorth(svg, tip, pts, { split, by, word, good, signed }) {
   const step = niceStep(hi - lo || Math.abs(hi) || 100);
   lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
   if (hi === lo) hi += step;
-  const slot = (W - P.l - P.r) / pts.length, cx = (k) => P.l + k * slot + slot / 2;
+  // Months and longer get a slot each. Weeks and updates sit where their day falls, since updates come unevenly.
+  const fine = by === 'week' || by === 'update', slot = (W - P.l - P.r) / pts.length;
+  const time = pts.map((p) => Date.parse(p.date)), t0 = time[0], span = time[pts.length - 1] - t0 || 1, days = span / 864e5;
+  const xOf = (t) => P.l + 14 + ((t - t0) / span) * (W - P.l - P.r - 28);
+  const cx = fine ? (k) => xOf(time[k]) : (k) => P.l + k * slot + slot / 2;
   const y = (val) => P.t + ((hi - val) / (hi - lo)) * (Ht - P.t - P.b);
   const kids = [];
   for (let g = lo; g <= hi + step / 2; g += step) {
@@ -946,7 +996,20 @@ function drawNetWorth(svg, tip, pts, { split, by, word, good, signed }) {
       svgEl('text', { x: P.l - 8, y: y(g) + 4, 'text-anchor': 'end', 'font-size': 11, fill: 'var(--muted)' }, money(g, true)));
   }
   let lastX = -99;
-  pts.forEach((p, k) => {
+  const tick = (x, label) => {
+    if (x - lastX < 52) return;
+    lastX = x;
+    kids.push(svgEl('text', { x, y: Ht - 8, 'font-size': 11, 'text-anchor': 'middle', fill: 'var(--muted)' }, label));
+  };
+  if (fine && days <= 100) pts.forEach((p, k) => tick(cx(k), dayName(p.date).split(',')[0]));
+  else if (fine) {
+    for (let y = Number(pts[0].date.slice(0, 4)), m = Number(pts[0].date.slice(5, 7)) + 1; ; m++) {
+      if (m > 12) { m = 1; y += 1; }
+      const t = Date.UTC(y, m - 1, 1);
+      if (t > time[pts.length - 1]) break;
+      if (m === 1 || days <= 430 || (days <= 920 && m % 3 === 1)) tick(xOf(t), m === 1 ? String(y) : MONTHS[m - 1]);
+    }
+  } else pts.forEach((p, k) => {
     const m = p.date.slice(5, 7), yr = p.date.slice(0, 4), few = pts.length <= 14;
     const label = by === 'year' ? yr : by === 'quarter' ? (few ? `Q${Math.ceil(Number(m) / 3)} ${yr}` : m <= '03' || k === 0 ? yr : null)
       : few ? `${MONTHS[Number(m) - 1]}${m === '01' || k === 0 ? ` ${yr}` : ''}` : m === '01' ? yr : pts.length <= 30 && Number(m) % 3 === 1 ? MONTHS[Number(m) - 1] : null;
@@ -959,11 +1022,13 @@ function drawNetWorth(svg, tip, pts, { split, by, word, good, signed }) {
     const bw = slot > 12 ? Math.min(slot * 0.7, 56) : slot > 6 ? slot - 2 : slot * 0.85;
     pts.forEach((p, k) => {
       let top = 0, bottom = 0;
+      // A balance stands until the next one, so a week's or an update's block reaches to the next point.
+      const x0 = fine ? cx(k) : cx(k) - bw / 2, full = fine ? (k + 1 < pts.length ? cx(k + 1) : W - P.r) - x0 : bw, wide = fine && full > 6 ? full - 1.5 : full;
       for (const x of p.parts) {
         const from = x.v > 0 ? top : bottom, to = from + x.v;
         if (x.v > 0) top = to; else bottom = to;
         const tall = Math.abs(y(from) - y(to)), gap = tall > 4 ? 1.5 : 0;
-        kids.push(svgEl('rect', { x: cx(k) - bw / 2, y: Math.min(y(from), y(to)), width: Math.max(1, bw), height: Math.max(0.5, tall - gap), rx: bw >= 8 ? 1.5 : 0,
+        kids.push(svgEl('rect', { x: x0, y: Math.min(y(from), y(to)), width: Math.max(fine ? 0.5 : 1, wide), height: Math.max(0.5, tall - gap), rx: bw >= 8 ? 1.5 : 0,
           fill: `var(${NW_COLOR[x.key]})`, opacity: p.short ? '.35' : '.9' }));
       }
     });
@@ -975,12 +1040,13 @@ function drawNetWorth(svg, tip, pts, { split, by, word, good, signed }) {
       const stroke = split ? 'var(--text)' : 'var(--chart-1)', short = part[0][0].short;
       kids.push(svgEl('path', { d: part.map(([p, k], n) => `${n ? 'L' : 'M'}${cx(k)},${y(p.v)}`).join(''), fill: 'none', stroke, 'stroke-width': 2.25, 'stroke-linejoin': 'round',
         'stroke-dasharray': short ? '5 4' : null, opacity: short ? '.6' : null }));
-      if (part.length <= 14) for (const [p, k] of part) kids.push(svgEl('circle', { cx: cx(k), cy: y(p.v), r: 4, fill: stroke, stroke: 'var(--panel)', 'stroke-width': 2, opacity: short ? '.7' : null }));
+      const r = part.length <= 14 ? 4 : by === 'update' && (W - P.l - P.r) / pts.length >= 9 ? 2.5 : 0;
+      if (r) for (const [p, k] of part) kids.push(svgEl('circle', { cx: cx(k), cy: y(p.v), r, fill: stroke, stroke: 'var(--panel)', 'stroke-width': r > 3 ? 2 : 1, opacity: short ? '.7' : null }));
     }
   }
   const cut = pts.findIndex((p) => !p.short);
   if (cut > 0) {
-    const x = P.l + cut * slot, right = x > W - 190;
+    const x = fine ? cx(cut) : P.l + cut * slot, right = x > W - 190;
     kids.push(svgEl('line', { x1: x, x2: x, y1: P.t, y2: Ht - P.b, stroke: 'var(--muted)', 'stroke-dasharray': '2 3' }),
       svgEl('text', { x: x + (right ? -8 : 8), y: P.t + 10, 'font-size': 11, 'text-anchor': right ? 'end' : 'start', fill: 'var(--muted)' }, 'every account from here'));
   }
@@ -991,18 +1057,24 @@ function drawNetWorth(svg, tip, pts, { split, by, word, good, signed }) {
     const p = pts[k], q = pts[k - 1];
     rule.setAttribute('x1', cx(k)); rule.setAttribute('x2', cx(k)); dot.setAttribute('cx', cx(k)); dot.setAttribute('cy', y(p.v));
     rule.setAttribute('visibility', 'visible'); dot.setAttribute('visibility', 'visible');
-    const c = q && q.short === p.short ? p.v - q.v : null;
+    const c = p.change;
     fill(tip, h('b', {}, p.name), h('div', { class: 'num big' }, money(p.v, true)),
       c == null ? null : h('div', {}, h('span', { class: good(c) }, signed(c)), h('span', { class: 'muted' }, ` since ${q.name.replace(/^End/, 'the end')}`)),
       p.parts.length > 1 ? h('div', { style: 'display:grid;grid-template-columns:auto 1fr auto;gap:2px 7px;align-items:center;margin-top:5px' }, p.parts.map((x) => [
         h('span', { style: `width:9px;height:9px;border-radius:2px;background:var(${NW_COLOR[x.key]})` }), h('span', { class: 'muted' }, x.name), h('span', { class: 'num' }, money(x.v, true))])) : null,
+      p.started.length ? h('div', { class: 'muted' }, `${plural(p.started.length, 'account')} first counted here`) : null,
       p.short ? h('div', { class: 'muted' }, 'Some balances missing') : null);
     tip.style.display = 'block';
     tip.style.left = (cx(k) + 14 + 230 > W ? Math.max(0, cx(k) - 14 - tip.offsetWidth) : cx(k) + 14) + 'px';
   };
   const hide = () => { tip.style.display = 'none'; rule.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); };
   const area = svgEl('rect', { x: P.l, y: 0, width: W - P.l - P.r, height: Ht, fill: 'transparent' });
-  const near = (e) => { const r = svg.getBoundingClientRect(); show(Math.max(0, Math.min(pts.length - 1, Math.floor((e.clientX - r.left - P.l) / slot)))); };
+  const near = (e) => { const r = svg.getBoundingClientRect(); const x = e.clientX - r.left;
+    if (!fine) return show(Math.max(0, Math.min(pts.length - 1, Math.floor((x - P.l) / slot))));
+    let k = 0;
+    for (let n = 1; n < pts.length; n++) if (Math.abs(cx(n) - x) < Math.abs(cx(k) - x)) k = n;
+    show(k);
+  };
   area.addEventListener('mousemove', near);
   area.addEventListener('touchstart', (e) => near(e.touches[0]), { passive: true });
   area.addEventListener('mouseleave', hide);

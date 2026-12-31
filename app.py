@@ -362,12 +362,12 @@ def get_report_history(conn, q, body):
 
 @route("GET", r"/api/reports/networth")
 def get_networth(conn, q, body):
-    return insights.networth_history(conn)
+    return insights.networth_history(conn, fine=True)
 
 
 @route("GET", r"/api/reports/networth\.csv")
 def networth_csv(conn, q, body):
-    return Raw(insights.networth_csv(conn).encode("utf-8-sig"), "text/csv; charset=utf-8", f"wealthwright-net-worth-{store.today()}.csv")
+    return Raw(insights.networth_csv(conn, q.get("by", "month")).encode("utf-8-sig"), "text/csv; charset=utf-8", f"wealthwright-net-worth-{store.today()}.csv")
 
 
 @route("GET", r"/api/reports\.csv")

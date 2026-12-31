@@ -1,5 +1,12 @@
 # What's new
 
+## 0.10.19
+
+- **Net worth by week, or at every update.** On Reports → Net worth, **Every update** has a point for each day an account got a new balance, and **Weeks** has one for each week.
+- **What moved each time.** A list at the bottom of that page has every point on the chart, newest first, with the change and which accounts caused it.
+- **More ranges.** Choose the last 3 or 6 months, or **Since every account has a balance**, which leaves out the early part where some are missing, so small changes are easier to see.
+- **Save as CSV** there now matches the chart: a row for each update, week or month.
+
 ## 0.10.18
 
 - **Net worth over time.** Reports has a **Net worth** tab, going back to the first balance you have. Pick any accounts or kinds of account, or leave some out; see net worth, assets or debts, as one line or split by type, by month, quarter or year. The table under the chart shows how much each account changed; click one to see only that. You can save it all as a CSV.

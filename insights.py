@@ -951,15 +951,16 @@ def _between(days, vals, day, drifts):
     return vals[i]
 
 
-def networth_history(conn, today=None):
-    """Every account's balance at each month's end and today, as far back as any goes: {dates, groups, accounts}. Debts
+def networth_history(conn, today=None, fine=False):
+    """Every account's balance at each month's end and today, as far back as any goes: {dates, groups, accounts}. `fine`
+    adds every Sunday and every day a balance was recorded, and `updates`: which accounts had one, by day. Debts
     are below zero, so a column of `values` adds up to net worth; None before an account's first balance (not zero: it
     isn't known). A balance stands until the next one, as on the Dashboard, except that homes, investments and loans
     with balances far apart (one a year from old statements) move in a straight line between them, not in one jump. The
     page does the filtering."""
     today = (today or _today()).isoformat()
     nw = store.NetWorth(conn)
-    out = {"dates": [], "accounts": [], "groups": [{"key": k, "name": n} for k, n, _ in NW_GROUPS]}
+    out = {"dates": [], "accounts": [], "updates": {}, "groups": [{"key": k, "name": n} for k, n, _ in NW_GROUPS]}
     first = nw.first_date()
     if not first or first > today:
         return out
@@ -968,6 +969,18 @@ def networth_history(conn, today=None):
         out["dates"].append(store._month_end(m))
         m = store._month_add(m, 1)
     out["dates"].append(today)
+    if fine:
+        for aid in nw.accounts:
+            for d in nw.series[aid][0] if aid in nw.series else ():
+                if d <= today:
+                    out["updates"].setdefault(d, []).append(aid)
+        day = dt.date.fromisoformat(first)
+        day += dt.timedelta(days=6 - day.weekday())
+        sundays = []
+        while day.isoformat() < today:
+            sundays.append(day.isoformat())
+            day += dt.timedelta(days=7)
+        out["dates"] = sorted({*out["dates"], *out["updates"], *sundays})
     order = [k for k, _, _ in NW_GROUPS]
     for aid, a in nw.accounts.items():
         days, vals = nw.series[aid] if aid in nw.series else ((), ())
@@ -984,12 +997,15 @@ def networth_history(conn, today=None):
     return out
 
 
-def networth_csv(conn):
-    h = networth_history(conn)
+def networth_csv(conn, by="month", today=None):
+    """One row a month's end, or with `by` a week's end (Sunday) or each day a balance was recorded; then today."""
+    h = networth_history(conn, today, fine=by in ("week", "update"))
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(["date"] + [a["name"] for a in h["accounts"]] + ["net worth"])
     for i, d in enumerate(h["dates"]):
+        if d != h["dates"][-1] and (by == "week" and dt.date.fromisoformat(d).weekday() != 6 or by == "update" and d not in h["updates"]):
+            continue
         col = [a["values"][i] for a in h["accounts"]]
         w.writerow([d] + ["" if v is None else f"{v / 100:.2f}" for v in col] + [f"{sum(v or 0 for v in col) / 100:.2f}"])
     return buf.getvalue()

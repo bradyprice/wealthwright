@@ -328,6 +328,17 @@ check("net worth: ends where the dashboard is", sum(v[-1] for v in nv.values()) 
 check("net worth: grouped, cash first, cards last", [a["group"] for a in nh["accounts"]] == ["cash", "retire", "home", "loans", "cards"])
 rows_ = insights.networth_csv(nd).strip().splitlines()
 check("net worth: the CSV adds up", rows_[0].endswith("net worth") and rows_[1].split(",")[-1] == "50.00" and len(rows_) > 7, rows_[:2])
+nf = insights.networth_history(nd, dt.date(2025, 7, 4), fine=True)
+fv = {a["name"]: dict(zip(nf["dates"], a["values"])) for a in nf["accounts"]}
+check("net worth: weeks and updates are there too", {"2025-01-15", "2025-01-19", "2025-01-31", "2025-06-10", "2025-06-29", "2025-07-04"} <= set(nf["dates"])
+      and nf["dates"] == sorted(set(nf["dates"])) and nf["dates"][0] == "2025-01-15" and nf["dates"][-1] == "2025-07-04", nf["dates"])
+check("net worth: which accounts had a balance each day", nf["updates"]["2025-02-28"] == [na["House"], na["Loan"]] and len(nf["updates"]) == 8
+      and "2026-03-05" not in nf["updates"], nf["updates"])
+check("net worth: an update counts from its own day", fv["Checking"]["2025-06-08"] == 1000 and fv["Checking"]["2025-06-10"] == 5000)
+check("net worth: month ends are the same either way", all(fv[n][d] == v for n, vals in nv.items() for d, v in zip(nh["dates"], vals)))
+wk = [r.split(",")[0] for r in insights.networth_csv(nd, "week", dt.date(2025, 7, 4)).strip().splitlines()[1:]]
+up = [r.split(",")[0] for r in insights.networth_csv(nd, "update", dt.date(2025, 7, 4)).strip().splitlines()[1:]]
+check("net worth: the CSV by week and by update", wk[0] == "2025-01-19" and wk[-1] == "2025-07-04" and len(wk) == 25 and up == sorted(nf["updates"]) + ["2025-07-04"], (wk, up))
 nd.close()
 
 # ================================================================ moving from another app
