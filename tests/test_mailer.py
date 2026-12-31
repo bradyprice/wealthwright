@@ -98,6 +98,19 @@ check("an old file imported late still waits", "Venmo" in mailer.waiting_on(c, "
 check("checklist sees the old data", next(a for a in store.accounts(c) if a["id"] == venmo)["data_through"] == "2026-01-15")
 store.set_balance(c, venmo, "2026-11-30", 1000, "import")  # November's statement: no payments, but a balance
 check("a statement's balance counts as data", "Venmo" not in mailer.waiting_on(c, "2026-11"), mailer.waiting_on(c, "2026-11"))
+
+# A file with nothing new leaves no import, but a report waiting for files counts it (and "Nothing new") as a look
+check("in January it waits for December's file", "Venmo" in mailer.waiting_on(c, "2026-12"))
+store._note_check(c, venmo, "file", "2026-12-31", "2026-12-31 20:00:00")
+check("one downloaded before the month was over isn't enough", "Venmo" in mailer.waiting_on(c, "2026-12"))
+store._note_check(c, venmo, "file", "2026-12-31", "2027-01-02 09:00:00")
+check("one with nothing new, from after it, is", "Venmo" not in mailer.waiting_on(c, "2026-12"), mailer.waiting_on(c, "2026-12"))
+check("and for a so-far report", "Venmo" not in mailer.stale_accounts(c, "2026-12-28") and "Venmo" in mailer.stale_accounts(c, "2027-01-08"))
+c.execute("DELETE FROM account_checks")
+cash = store.save_account(c, {"name": "Wallet", "type": "cash"})
+store._note_check(c, cash, "you", "2026-01-01", "2026-01-01 09:00:00")
+check("an account never fed by files still holds nothing up", "Wallet" not in mailer.waiting_on(c, "2026-12") + mailer.stale_accounts(c, "2027-01-08"))
+store.delete_account(c, cash) if hasattr(store, "delete_account") else c.execute("DELETE FROM accounts WHERE id=?", (cash,))
 c.execute("UPDATE accounts SET closed = 1 WHERE id = ?", (venmo,))
 c.commit()
 

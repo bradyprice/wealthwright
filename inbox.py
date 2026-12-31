@@ -42,7 +42,7 @@ def save_settings(conn, data):
 
 
 def _payload(path):
-    return {"filename": path.name, "content": base64.b64encode(path.read_bytes()).decode()}
+    return {"filename": path.name, "content": base64.b64encode(path.read_bytes()).decode(), "downloaded": path.stat().st_mtime}
 
 
 def handle(conn, path):
@@ -74,6 +74,8 @@ def handle(conn, path):
     for s in pv["sections"]:
         selected = [r["i"] for r in s["rows"] if r["status"] == "new"]
         if not selected and not s["balance"]:
+            store.note_file(conn, s, payload, pv["format"])  # nothing new, but the account was looked at
+            conn.commit()
             parts.append(f"{names.get(s['account_id'])}: already imported")
             continue
         r = store.import_commit(conn, dict(payload, section=s["index"], selected=selected))

@@ -665,8 +665,21 @@ def _parse_ally(headers, data, filename):
     return {"sections": [_section(rows, "Ally")]}
 
 
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def _venmo_month(filename):
+    """The first and last day of the month a Venmo statement is for, from its name (VenmoStatement_December_2026.csv);
+    nothing inside the file says so. None for any other name."""
+    m = re.search(r"venmo.*?[_\s-]([a-z]{3,9})[_\s-]?(20\d\d)(?!\d)", filename or "", re.I)
+    if not m or m.group(1).lower()[:3] not in _MONTHS:
+        return None
+    first = dt.date(int(m.group(2)), _MONTHS.index(m.group(1).lower()[:3]) + 1, 1)
+    return first.isoformat(), ((first + dt.timedelta(days=31)).replace(day=1) - dt.timedelta(days=1)).isoformat()
+
+
 def _parse_venmo(headers, data, filename):
-    get = _cols(headers)
+    get, covers = _cols(headers), _venmo_month(filename)
     # The account owner is the name that appears most often in From/To.
     names = Counter()
     for r in data:
@@ -701,8 +714,9 @@ def _parse_venmo(headers, data, filename):
         extra = f" (paid from {funding})" if amount < 0 and funding and "venmo" not in funding.lower() else ""
         rows.append(_row(date, f"{other} {note}", amount, payee=other or typ,
                          external_id=vid, notes=(note + extra).strip()))
-    balance = {"date": last_date or dt.date.today().isoformat(), "amount": ending} if ending is not None else None
-    return {"sections": [_section(rows, "Venmo", balance=balance)]}
+    today = dt.date.today().isoformat()
+    balance = {"date": last_date or min(covers[1] if covers else today, today), "amount": ending} if ending is not None else None
+    return {"sections": [dict(_section(rows, "Venmo", balance=balance), covers=covers)]}
 
 
 # ---------------------------------------------------------------- other apps

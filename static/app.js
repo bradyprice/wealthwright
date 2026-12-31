@@ -2845,13 +2845,22 @@ function checklistEl() {
   if (!open.length) return null;
   const ago = (d) => { const n = daysSince(d.slice(0, 10)); return n === 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`; };
   const rows = open.map((a) => {
-    // Due when the newest data (or, for a balance-only account, the balance) is over a week old, the same rule as the
-    // Checklist's notes (_checklist_hint in store.py). When it was imported doesn't matter: an old file can be imported today.
+    // Due when the last day it's known to be complete (or, for a balance-only account, the balance) is over a week ago,
+    // the same rule as the Checklist's notes (_checklist_hint in store.py). When a file was imported doesn't matter: an old
+    // one can be imported today. A file with nothing new counts as far as it reaches; "Nothing new" counts to that day.
     const old = (d) => !d || daysSince(d.slice(0, 10)) > 7;
-    const due = a.track_spending ? !a.last_import || old(a.data_through) : old(a.balance_date);
-    const what = a.track_spending
-      ? (a.last_import ? (a.data_through ? `data through ${shortDate(a.data_through)} (${ago(a.data_through)}), ` : '') + `imported ${ago(a.last_import)}` : 'never imported')
-      : (a.balance_date ? `balance from ${ago(a.balance_date)}` : 'no balance yet');
+    const due = a.track_spending ? !a.last_import || old(a.covered_through) : old(a.balance_date);
+    const fed = a.track_spending && a.last_import, through = a.covered_through;
+    const file = [a.last_import, a.file_checked].filter(Boolean).sort().pop();
+    const byYou = fed && a.you_checked && a.you_checked.slice(0, 10) === through && through > (a.data_through || '');
+    const what = fed
+      ? [through ? `complete through ${shortDate(through)} (${ago(through)})` : null,
+        a.data_through && through > a.data_through ? `nothing new since ${shortDate(a.data_through)}` : null,
+        byYou ? 'you checked' : `file from ${ago(file)}`].filter(Boolean).join(', ')
+      : a.track_spending ? 'never imported' : a.balance_date ? `balance from ${ago(a.balance_date)}` : 'no balance yet';
+    const check = (method, said) => async () => {
+      try { await api(method, `/api/accounts/${a.id}/nothing-new`); await refreshMeta(); render(); toast(said); } catch (e) { fail(e); }
+    };
     const url = siteFor(a);
     return h('tr', {},
       h('td', {}, h('b', {}, a.name), h('div', { class: 'muted small' },
@@ -2860,12 +2869,14 @@ function checklistEl() {
       h('td', { class: 'num', style: 'white-space:nowrap' },
         url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Open site ↗') : null,
         !a.track_spending ? btn('Update balance', updateBalancesModal, 'link') : null,
+        fed && due ? btn('Nothing new', check('POST', `${a.name} is up to date.`), 'link') : null,
+        byYou ? btn('Undo check', check('DELETE', `${a.name} goes by its files again.`), 'link') : null,
         btn('Set link', () => accountModal(a, () => render()), 'link')));
   });
   const dueCount = rows.filter((r) => r.querySelector('.badge.warn')).length;
   return h('details', { class: 'card', style: 'margin-bottom:14px', open: dueCount > 0 },
     h('summary', { style: 'cursor:pointer; font-weight:600' }, `Downloads · ${dueCount ? `${dueCount} due` : 'all up to date'}`),
-    h('p', { class: 'muted small' }, 'An account is due once its newest data is over a week old. Open its site, download the file, and come back. With automatic import on, that’s all. “Set link” saves the exact download page so it’s one click next time.'),
+    h('p', { class: 'muted small' }, 'An account is due when nothing says it’s complete for the last week. Open its site, download the file, and come back. With automatic import on, that’s all. If the site has nothing new to download, click “Nothing new” and it’s up to date for a week. “Set link” saves the exact download page so it’s one click next time.'),
     h('table', { class: 'small' }, h('tbody', {}, rows)));
 }
 
@@ -2903,7 +2914,7 @@ async function paintAuto(box) {
 async function reviewInboxFile(item) {
   try {
     const f = await api('GET', `/api/inbox/${item.id}/file`);
-    const card = { name: f.filename, content: f.content, flip: false, mapping: null, accounts: {}, account_map: {}, category_map: {},
+    const card = { name: f.filename, content: f.content, downloaded: f.downloaded, flip: false, mapping: null, accounts: {}, account_map: {}, category_map: {},
       preview: null, selected: [], done: {}, loading: true, error: null, showMapping: false, inboxId: item.id };
     state.cards.unshift(card);
     previewCard(card);
@@ -2929,7 +2940,7 @@ function importHelp() {
 
 /** Put a file on the page and read it. Resolves to its card once it's been read (or couldn't be). */
 async function addFile(file) {
-  const card = { name: file.name, content: null, flip: false, mapping: null, accounts: {}, account_map: {}, category_map: {},
+  const card = { name: file.name, content: null, downloaded: file.lastModified ? file.lastModified / 1000 : null, flip: false, mapping: null, accounts: {}, account_map: {}, category_map: {},
     preview: null, selected: [], done: {}, loading: true, error: null, showMapping: false };
   state.cards.unshift(card);
   paintCards();
@@ -2943,7 +2954,7 @@ async function addFile(file) {
 function addFiles(files) { for (const file of files) addFile(file); }
 
 function payloadOf(card, extra = {}) {
-  return { filename: card.name, content: card.content, flip: card.flip, mapping: card.mapping,
+  return { filename: card.name, content: card.content, downloaded: card.downloaded, flip: card.flip, mapping: card.mapping,
     accounts: card.accounts, account_map: card.account_map, category_map: card.category_map, ...extra };
 }
 
@@ -3098,8 +3109,10 @@ function sectionEl(card, s) {
   const go = h('button', { class: 'primary', onclick: () => commitSection(card, s) });
   function paintButton() {
     const n = sel.size;
-    go.textContent = `Import ${n} transaction${n === 1 ? '' : 's'}` + (s.balance && s.account_id ? ' and the balance' : '');
-    go.disabled = (!n && !(s.balance && s.account_id)) || (!multi && !s.account_id);
+    const nothing = !n && !s.balance && !multi && s.account_id && s.rows.length && s.rows.every((r) => r.status === 'duplicate');
+    go.textContent = nothing ? 'Nothing new: mark as checked'
+      : `Import ${n} transaction${n === 1 ? '' : 's'}` + (s.balance && s.account_id ? ' and the balance' : '');
+    go.disabled = !nothing && ((!n && !(s.balance && s.account_id)) || (!multi && !s.account_id));
   }
   paintButton();
   kids.push(h('div', { style: 'margin-top:10px' }, go));

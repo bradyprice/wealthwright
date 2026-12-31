@@ -319,6 +319,15 @@ CREATE TABLE IF NOT EXISTS card_due (
   amount INTEGER NOT NULL,
   as_of TEXT NOT NULL
 );
+-- How far an account is known to be complete when its transactions can't say so (nothing new on it): 'file', from
+-- the last file imported, or 'you', from "Nothing new" on Import. `at` is when that file was downloaded, or the click.
+CREATE TABLE IF NOT EXISTS account_checks (
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  how TEXT NOT NULL,
+  through TEXT NOT NULL,
+  at TEXT NOT NULL,
+  PRIMARY KEY (account_id, how)
+);
 -- One row per categorised piece of money that counts in reports: a split line, or the whole
 -- transaction when it isn't split. Hidden transactions are left out.
 CREATE VIEW IF NOT EXISTS lines AS
@@ -484,16 +493,25 @@ def dedupe_key(date, amount, description):
 
 # ---------------------------------------------------------------- accounts
 
-# The newest date an account's bank files cover: its newest transaction, or a balance a file reported.
-# This (not when a file was imported) says whether the account is up to date, since an old file can be imported today.
+# The newest date in an account's bank files: its newest transaction, or a balance a file reported.
 DATA_THROUGH = """(SELECT MAX(d) FROM (SELECT MAX(t.original_date) AS d FROM transactions t WHERE t.account_id = a.id
                                   UNION ALL SELECT MAX(bl.date) FROM balances bl
                                              WHERE bl.account_id = a.id AND bl.source = 'import'))"""
+# The last day an account is known to be complete: that, or later when a file covered a quiet stretch, "Nothing new" was
+# clicked, or SimpleFIN synced. This (not when a file was imported) says whether the account is up to date, since an old
+# file can be imported today.
+COVERED_THROUGH = f"""(SELECT MAX(d) FROM (SELECT {DATA_THROUGH} AS d
+                                     UNION ALL SELECT MAX(k.through) FROM account_checks k WHERE k.account_id = a.id
+                                     UNION ALL SELECT MAX(substr(f.last_sync, 1, 10)) FROM simplefin_accounts f
+                                                WHERE f.account_id = a.id))"""
 
 
 def accounts(conn):
     return rows(conn.execute(f"""
         SELECT a.*, b.balance, b.date AS balance_date, {DATA_THROUGH} AS data_through,
+               {COVERED_THROUGH} AS covered_through,
+               (SELECT k.at FROM account_checks k WHERE k.account_id = a.id AND k.how = 'file') AS file_checked,
+               (SELECT k.at FROM account_checks k WHERE k.account_id = a.id AND k.how = 'you') AS you_checked,
                (SELECT COUNT(*) FROM transactions t WHERE t.account_id = a.id) AS txn_count,
                (SELECT MAX(i.imported_at) FROM imports i WHERE i.account_id = a.id) AS last_import,
                (SELECT i.format FROM imports i WHERE i.account_id = a.id
@@ -542,6 +560,55 @@ def save_account(conn, data, account_id=None):
 def delete_account(conn, account_id):
     conn.execute("DELETE FROM accounts WHERE id=?", (account_id,))
     conn.commit()
+
+
+def _note_check(conn, account_id, how, through, at):
+    conn.execute("""INSERT INTO account_checks(account_id, how, through, at) VALUES (?,?,?,?)
+                    ON CONFLICT(account_id, how) DO UPDATE SET through=MAX(through, excluded.through), at=MAX(at, excluded.at)""",
+                 (account_id, how, through, at))
+
+
+def nothing_new(conn, account_id):
+    """The user looked at the account's site today and there was nothing to download."""
+    if not conn.execute("SELECT 1 FROM accounts WHERE id=?", (account_id,)).fetchone():
+        raise UserError("That account isn't there any more.")
+    _note_check(conn, account_id, "you", today(), dt.datetime.now().isoformat(" ", "seconds"))
+    conn.commit()
+
+
+def undo_nothing_new(conn, account_id):
+    conn.execute("DELETE FROM account_checks WHERE account_id=? AND how='you'", (account_id,))
+    conn.commit()
+
+
+def note_file(conn, sec, payload, fmt):
+    """Remember what a file says about its account even when nothing in it is new: how far it reaches, and when it was
+    downloaded (payload's `downloaded`, seconds since 1970). `sec` is a section of the preview. A file that stops before
+    the account's newest imported transaction is an old one and says nothing."""
+    account_id = sec["account_id"]
+    if not account_id or sec["account_names"] or fmt == "simplefin":
+        return
+    now = dt.datetime.now()
+    try:
+        got = min(dt.datetime.fromtimestamp(float(payload["downloaded"])), now)
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        got = None
+    dates = [r["date"] for r in sec["rows"]]
+    if sec["balance"] and (dates or not sec.get("covers")):
+        dates.append(sec["balance"]["date"])
+    if sec.get("covers"):  # a month's file: to the end of that month, or to the day it was downloaded during it
+        start, end = sec["covers"]
+        day = got.date().isoformat() if got else None
+        if day and day >= start:
+            dates.append(min(end, day))
+        elif not day and end < today():
+            dates.append(end)
+    if not dates:
+        return
+    through = min(max(dates), today())
+    have = conn.execute("SELECT MAX(original_date) FROM transactions WHERE account_id=? AND import_id IS NOT NULL", (account_id,)).fetchone()[0]
+    if through >= (have or ""):
+        _note_check(conn, account_id, "file", through, (got or now).isoformat(" ", "seconds"))
 
 
 def set_balance(conn, account_id, date, cents, source="manual"):
@@ -910,7 +977,7 @@ def save_fund(conn, category_id, data):
 # ---------------------------------------------------------------- checklist
 
 CHECKLIST_HINTS = {  # auto value -> what Wealthwright can tell you about it
-    "downloads": "Accounts whose newest imported data is over a week old",
+    "downloads": "Accounts not known to be complete for the last week",
     "balances": "Accounts whose balance is over a week old",
     "uncategorized": "How many transactions still need a category",
     "invest": "Income minus spending (bucket set-asides in, bucket purchases out) for the month",
@@ -934,7 +1001,7 @@ def _checklist_hint(conn, auto, month):
     t = dt.date.fromisoformat(today())
     if auto == "downloads":
         old = [a["name"] for a in accounts(conn) if not a["closed"] and a["track_spending"] and a["last_import"]
-               and (not a["data_through"] or (t - dt.date.fromisoformat(a["data_through"][:10])).days > 7)]
+               and (not a["covered_through"] or (t - dt.date.fromisoformat(a["covered_through"][:10])).days > 7)]
         return {"ok": not old, "text": "Everything's within the last week" if not old else "Over a week old: " + ", ".join(old)}
     if auto == "balances":
         old = [a["name"] for a in accounts(conn) if not a["closed"]
@@ -2168,6 +2235,7 @@ def import_preview(conn, payload):
             "index": i, "label": s["label"], "kind": s["kind"], "account_ref": s.get("account_ref"),
             "account_id": account_id, "account_match": match if account_id else None,
             "balance": s.get("balance"), "account_names": amap, "statement": s.get("statement"),
+            "covers": s.get("covers"),
             "new_categories": sorted({r["new_category"] for r in s["rows"] if r.get("new_category")}),
             "category_names": {n: dict(v, count=sum(1 for r in s["rows"] if r.get("category_name") == n))
                                for n, v in cmap.items()} if from_app else {},
@@ -2253,6 +2321,7 @@ def import_commit(conn, payload):
     if sec["account_id"] and sec.get("account_ref"):
         conn.execute("UPDATE accounts SET external_id=? WHERE id=? AND (external_id IS NULL OR external_id='')",
                      (sec["account_ref"], sec["account_id"]))
+    note_file(conn, sec, payload, preview["format"])
     sig = preview.get("signature") or preview["format"]
     conn.execute("""INSERT INTO import_mappings(signature, mapping, last_account_id) VALUES (?,?,?)
                     ON CONFLICT(signature) DO UPDATE SET mapping=COALESCE(excluded.mapping, mapping),
@@ -2275,6 +2344,8 @@ def imports(conn):
 
 def undo_import(conn, import_id):
     n = conn.execute("DELETE FROM transactions WHERE import_id=?", (import_id,)).rowcount
+    # Its account goes back to what's left in it saying how far it reaches.
+    conn.execute("DELETE FROM account_checks WHERE how='file' AND account_id=(SELECT account_id FROM imports WHERE id=?)", (import_id,))
     conn.execute("DELETE FROM imports WHERE id=?", (import_id,))
     conn.commit()
     return n

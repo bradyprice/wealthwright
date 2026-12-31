@@ -152,5 +152,96 @@ a = next(a for a in store.accounts(c) if a["id"] == ids["Chase Sapphire"])
 check("accounts list has the last file type", a["last_format"] == "chase_card", a)
 check("accounts list has last_import", bool(a["last_import"]) and a["last_txn_date"] == "2026-11-22", a)
 
+# A quiet account: a file with nothing new in it still says how far the account is complete
+import datetime as dt  # noqa: E402
+import importers  # noqa: E402
+
+real_today, today = store.today, dt.date.today()
+day = lambda n: (today - dt.timedelta(days=n)).isoformat()  # noqa: E731
+acct = lambda i: next(a for a in store.accounts(c) if a["id"] == i)  # noqa: E731
+due = lambda i: acct(i)["name"] in store._checklist_hint(c, "downloads", day(0)[:7])["text"]  # noqa: E731
+HEAD, MONTHS = (FIX / "venmo_statement.csv").read_text().split("\n")[:3], ["", "January", "February", "March", "April", "May", "June",
+                "July", "August", "September", "October", "November", "December"]
+
+
+def statement(on, ident):  # one payment on a day
+    return "\n".join(HEAD + [f",{ident},{on}T10:00:00,Payment,Complete,lunch,J Smith,Alex Rivera,- $5.00,,0,,0,,Venmo balance,,,,,Venmo,,",
+                             "," * 17 + "$9.00,$0.00,,$0.00,"])
+
+
+def name(d):  # the month a day is in
+    return f"VenmoStatement_{MONTHS[int(d[5:7])]}_{d[:4]}"
+
+
+check("a Venmo file name gives its month", importers._venmo_month("VenmoStatement_December_2026 (2).csv") == ("2026-12-01", "2026-12-31")
+      and importers._venmo_month("VenmoStatement_Feb_2028.csv") == ("2028-02-01", "2028-02-29")
+      and importers._venmo_month("venmo_statement.csv") is None and importers._venmo_month("VenmoStatement_Total_2026.csv") is None)
+
+inbox.save_settings(c, {"enabled": True})
+quiet = store.save_account(c, {"name": "Quiet Venmo", "type": "venmo", "external_id": "@quiet"})
+HEAD[0] = HEAD[0].replace("@jsmith", "@quiet")
+old, first = day(40), today.replace(day=1).isoformat()
+drop("x", statement(old, 91), as_name=name(old) + ".csv")
+inbox.scan(c)
+month_end = importers._venmo_month(name(old) + ".csv")[1]
+check("a past month's file reaches the end of that month, not today", acct(quiet)["covered_through"] == month_end
+      and acct(quiet)["data_through"] == old, acct(quiet))
+check("so the account is due" if month_end < day(7) else "within a week of the month's end it isn't due", due(quiet) == (month_end < day(7)))
+drop("x", "\n".join(HEAD + ["," * 17 + "$9.00,$0.00,,$0.00,"]), as_name=name(day(0)) + ".csv")  # this month's: nothing in it
+r = inbox.scan(c)["new"]
+check("this month's file with nothing in it: complete through today", acct(quiet)["covered_through"] == day(0) and not due(quiet), (r, acct(quiet)["covered_through"]))
+n = c.execute("SELECT COUNT(*) FROM imports WHERE account_id=?", (quiet,)).fetchone()[0]
+check("and it leaves no empty import in the history", n == 1, n)
+seen = acct(quiet)["file_checked"]
+check("it remembers when that file was downloaded", seen[:10] in (day(0), day(1)), seen)
+
+# An old file says nothing about now, and one downloaded a while ago reaches only to then
+other = store.save_account(c, {"name": "Second Venmo", "type": "venmo", "external_id": "@second"})
+HEAD[0] = HEAD[0].replace("@quiet", "@second")
+send = lambda text, fname, back=None: (lambda p: store.import_commit(c, dict(p, section=0, selected=[  # noqa: E731
+    r["i"] for r in store.import_preview(c, p)["sections"][0]["rows"] if r["status"] == "new"])))(
+    {"filename": fname, "content": base64.b64encode(text.encode()).decode()}
+    | ({} if back is None else {"downloaded": time.time() - back * 86400}))
+send(statement(day(20), 92), name(day(20)) + ".csv", back=15)
+through = acct(other)["covered_through"]
+check("a file downloaded 15 days ago reaches at most to then", through == min(day(15), importers._venmo_month(name(day(20)) + ".csv")[1]) and due(other), through)
+send(statement(day(100), 93), name(day(100)) + ".csv", back=0)
+check("an old month downloaded today changes nothing", acct(other)["covered_through"] == through and due(other), acct(other))
+c.execute("DELETE FROM account_checks WHERE account_id=?", (other,))
+send("\n".join(HEAD), name(day(0)) + ".csv")
+check("this month's file without a download date isn't guessed at", acct(other)["covered_through"] == day(20), acct(other))
+
+# "Nothing new", for files that don't say what they cover
+store.nothing_new(c, other)
+check("Nothing new: up to date from today", not due(other) and acct(other)["covered_through"] == day(0) and acct(other)["you_checked"][:10] == day(0))
+store.today = lambda: (today + dt.timedelta(days=8)).isoformat()
+check("and due again after a week", due(other))
+store.today = real_today
+store.undo_nothing_new(c, other)
+check("undo puts it back", due(other) and not acct(other)["you_checked"])
+try:
+    store.nothing_new(c, 99999); check("Nothing new needs an account", False)
+except store.UserError:
+    check("Nothing new needs an account", True)
+
+# Undoing an import takes back what its file said
+last = c.execute("SELECT MAX(id) FROM imports WHERE account_id=?", (quiet,)).fetchone()[0]
+store.undo_import(c, last)
+check("undoing an import forgets how far it reached", not acct(quiet)["file_checked"], acct(quiet))
+
+# A bank CSV with no balance and nothing new is remembered too (it goes straight past the import)
+c.execute("DELETE FROM account_checks")
+chase_csv = (FIX / "Chase1234_Activity20261123.CSV").read_text().split("\n")[0] + "\n{0},{0},CORNER SHOP,Shopping,Sale,-4.00,\n".format(
+    (today - dt.timedelta(days=9)).strftime("%m/%d/%Y"))
+drop("x", chase_csv, as_name="Chase1234_Activity_a.CSV")
+inbox.scan(c)
+c.execute("DELETE FROM account_checks")
+store.create_transaction(c, {"account_id": ids["Chase Sapphire"], "date": day(8), "payee": "Typed in by hand", "amount": -100})
+p = drop("x", chase_csv, as_name="Chase1234_Activity_b.CSV")
+got = {n["filename"]: n for n in inbox.scan(c)["new"]}[p.name]
+a = acct(ids["Chase Sapphire"])
+check("a CSV with nothing new counts as a look, only as far as its rows", got["added"] == 0 and got["status"] == "imported"
+      and a["file_checked"] and a["covered_through"] == a["data_through"], (got, a))
+
 print("\n%d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

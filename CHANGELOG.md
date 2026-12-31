@@ -1,5 +1,11 @@
 # What's new
 
+## 0.10.17
+
+- **A quiet account no longer looks out of date.** On Import, an account showed as due once its newest transaction was over a week old, even if you'd just downloaded its file and nothing had happened. A Venmo statement now counts to the end of its month, or to the day you downloaded it. Importing an old file still doesn't make an account look up to date.
+- **Nothing new.** Most other files don't say which days they cover. If you check an account's site and there's nothing to download, click **Nothing new** beside it on Import, and it's up to date for a week.
+- **Fixed: a report could keep waiting for a quiet account.** If emailed reports wait for every account's files, a file with nothing new in it now counts, and so does **Nothing new**.
+
 ## 0.10.16
 
 - **See the transactions behind the emailed report.** On Reports → Emailed report, tick **Include the transactions behind each category**. The email stays the same length, with a PDF attached: tap a category on its first page to go to its transactions. It's off until you tick it, because everyone the report goes to can then see every purchase, except hidden ones.

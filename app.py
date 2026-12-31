@@ -249,6 +249,18 @@ def add_balances(conn, q, body, aid):
     return {"saved": len(entries)}
 
 
+@route("POST", r"/api/accounts/(\d+)/nothing-new")
+def nothing_new(conn, q, body, aid):
+    store.nothing_new(conn, int(aid))
+    return {"ok": True}
+
+
+@route("DELETE", r"/api/accounts/(\d+)/nothing-new")
+def undo_nothing_new(conn, q, body, aid):
+    store.undo_nothing_new(conn, int(aid))
+    return {"ok": True}
+
+
 @route("DELETE", r"/api/balances/(\d+)")
 def delete_balance(conn, q, body, bid):
     conn.execute("DELETE FROM balances WHERE id=?", (int(bid),))

@@ -396,17 +396,26 @@ def waits(settings):
     return settings.get("report_wait") != "0"
 
 
+# The last time an account's file came in or its site was checked, counting a file with nothing new in it, which leaves no import.
+_CHECKED = "COALESCE((SELECT MAX(at) FROM account_checks WHERE account_id = a.id), '') AS checked"
+
+
+def _last_look(a):
+    """"" for an account never fed by files (cash, typed in by hand): it doesn't hold a report up."""
+    return max(a["last_import"], a["checked"])[:10] if a["last_import"] else ""
+
+
 def stale_accounts(conn, since):
-    """Accounts fed by bank files with no import on or after `since` (a date): a progress report waits for them."""
+    """Accounts fed by bank files not looked at on or after `since` (a date): a progress report waits for them."""
     out = []
-    for a in conn.execute("""
-        SELECT a.name, MAX(COALESCE((SELECT MAX(imported_at) FROM imports WHERE account_id = a.id), ''),
+    for a in conn.execute(f"""
+        SELECT a.name, {_CHECKED}, MAX(COALESCE((SELECT MAX(imported_at) FROM imports WHERE account_id = a.id), ''),
                            COALESCE((SELECT MAX(i.imported_at) FROM transactions t JOIN imports i ON i.id = t.import_id
                                       WHERE t.account_id = a.id), ''),
                            COALESCE((SELECT MAX(last_sync) FROM simplefin_accounts WHERE account_id = a.id), '')) AS last_import
           FROM accounts a WHERE a.closed = 0 AND a.track_spending = 1
          ORDER BY a.sort_order, a.name COLLATE NOCASE"""):
-        if a["last_import"] and a["last_import"][:10] < since:
+        if _last_look(a) and _last_look(a) < since:
             out.append(a["name"])
     return out
 
@@ -445,13 +454,13 @@ def progress_status(conn, today=None):
 
 
 def waiting_on(conn, month):
-    """Accounts fed by bank files that aren't complete for `month`: no file imported since it ended, or the newest
-    data is so old that the file must have been an old one (an account can be quiet for a month, not two)."""
+    """Accounts fed by bank files that aren't complete for `month`: not looked at since it ended, or known only up to
+    a day so old that the file must have been an old one (an account can be quiet for a month, not two)."""
     end = store._month_end(month)
     stale = store._month_add(month, -1) + "-01"
     out = []
     for a in conn.execute(f"""
-        SELECT a.name, {store.DATA_THROUGH} AS data_through,
+        SELECT a.name, {store.COVERED_THROUGH} AS covered, {_CHECKED},
                MAX(COALESCE((SELECT MAX(imported_at) FROM imports WHERE account_id = a.id), ''),
                    COALESCE((SELECT MAX(i.imported_at) FROM transactions t JOIN imports i ON i.id = t.import_id
                               WHERE t.account_id = a.id), ''),
@@ -459,8 +468,7 @@ def waiting_on(conn, month):
           FROM accounts a
          WHERE a.closed = 0 AND a.track_spending = 1
          ORDER BY a.sort_order, a.name COLLATE NOCASE"""):
-        # Accounts never imported from a file (cash, typed in by hand) don't hold the report up.
-        if a["last_import"] and (a["last_import"][:10] <= end or (a["data_through"] or "") < stale):
+        if _last_look(a) and (_last_look(a) <= end or (a["covered"] or "") < stale):
             out.append(a["name"])
     return out
 

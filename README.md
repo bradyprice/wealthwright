@@ -63,7 +63,7 @@ The sidebar is grouped by when you'd use each page: **Every week** (Dashboard, I
 
 ## Monthly routine (about 10 minutes)
 
-1. Open Wealthwright, go to **Import**, and expand **Downloads**. It lists every account, marks the ones that are due (their newest data is over a week old, however recently you imported it), and links to each site.
+1. Open Wealthwright, go to **Import**, and expand **Downloads**. It lists every account, marks the ones that are due (nothing says they're complete for the last week, however recently you imported a file), and links to each site. A Venmo statement counts to the end of its month, or to the day you downloaded it. Other files count to their newest transaction or balance, so if an account's site has nothing new to download, click **Nothing new** and it's up to date for a week.
 2. On each site, download the month's activity: QFX/OFX (Quicken) where offered, the statement CSV for Venmo, and the **Positions** CSV for Fidelity. You don't need to do anything with the files.
 3. Switch back to Wealthwright. Files in your Downloads folder import themselves (see below).
 4. **Update balances** for accounts without files, such as a 401(k) or a 529: from the checklist item, **Go to…**, Accounts or the Dashboard. Balances over a week old come first; ones updated lately (usually by an import) are folded away. **Open site** beside an account goes to the link you saved for it with **Set link** on Import, or in its **Edit** window on Accounts.
@@ -291,7 +291,7 @@ Tick **Email last month's report automatically** and pick a day (the 5th by defa
 
 **So-far reports:** under the automatic report, list days of the month (for example `15, 25`) to also email how the current month is going: spent so far against the budget, and how many days are left. If one hasn't gone when the next day comes, or the month ends, it's skipped for the newer report.
 
-**Wait until every account's files are in** (on to begin with) holds a month's report until every account you import files for has a file from after the month ended, and a so-far report until each has one from the last week, so nobody gets a half-finished month. Untick it to send them on their day with what's there; the email says which accounts are behind. A report with nothing brought in for its month at all still waits.
+**Wait until every account's files are in** (on to begin with) holds a month's report until every account you import files for has a file from after the month ended, and a so-far report until each has one from the last week (a file with nothing new in it counts, and so does **Nothing new** on Import), so nobody gets a half-finished month. Untick it to send them on their day with what's there; the email says which accounts are behind. A report with nothing brought in for its month at all still waits.
 
 While it's waiting, the dashboard says which accounts it's waiting on. Each month goes out once; sending it yourself with **Send now** counts too. **Sent and not sent**, on the same page, lists each report with when it was due, when it went and to whom, or why it didn't, plus when it last looked. The check runs as a Windows scheduled task called "Wealthwright monthly report"; unticking the box removes it.
 
